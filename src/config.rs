@@ -48,6 +48,12 @@ pub struct Terminal {
     /// value of `~` expanded, as the folder of its config of the session.
     #[serde(default, deserialize_with = "environment")]
     pub env: BTreeMap<String, String>,
+    /// The arguments that a launch by `open` gives its app after `--args`,
+    /// such as its settings for this launch alone, as macOS takes them of
+    /// `-<key> <value>`: `["-AppleFontSmoothing", "0"]`. A launch of a
+    /// program's arguments writes its own in `launch`.
+    #[serde(default)]
+    pub args: Vec<String>,
     /// The keys that open a pane beside the measured one, for a measure
     /// beside a pane's work, if it has them.
     #[serde(default)]
@@ -64,7 +70,8 @@ pub struct Terminal {
 /// How a feature of a terminal turns on: the variables that its
 /// environment gets in place of its base's, as the folder of a config of
 /// the feature on, and the arguments that its program gets after its own
-/// name, of a launch of arguments.
+/// name, of a launch of arguments, or its app after its base's `args`, of
+/// a launch by `open`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Feature {
@@ -296,9 +303,9 @@ fn check_argv(argv: &[String]) -> Result<(), String> {
 impl Terminal {
     /// It of its feature `name` on: its environment of the feature's
     /// variables in place of its base's, and the feature's arguments after
-    /// its program's name; none of a feature that it has not, as a measure
-    /// of it then measures nothing alike; why not of arguments to a launch
-    /// by `open`.
+    /// its program's name, or after its base's `args` of a launch by
+    /// `open`; none of a feature that it has not, as a measure of it then
+    /// measures nothing alike.
     pub fn with_feature(&self, name: &str) -> Result<Option<Terminal>, String> {
         let Some(feature) = self.features.get(name) else {
             return Ok(None);
@@ -310,15 +317,12 @@ impl Terminal {
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
-        if !feature.args.is_empty() {
-            let Launch::Argv(argv) = &mut terminal.launch else {
-                return Err(format!(
-                    "the feature `{name}` gives arguments to a terminal launched by `open`, which \
-                     takes none: give it variables of a config instead"
-                ));
-            };
-            let at = 1.min(argv.len());
-            argv.splice(at..at, feature.args.iter().cloned());
+        match &mut terminal.launch {
+            Launch::Argv(argv) => {
+                let at = 1.min(argv.len());
+                argv.splice(at..at, feature.args.iter().cloned());
+            }
+            Launch::Open => terminal.args.extend(feature.args.iter().cloned()),
         }
         Ok(Some(terminal))
     }
@@ -557,7 +561,7 @@ mod tests {
     #[test]
     fn a_feature_turns_on_of_its_variables_and_its_arguments() {
         let read = terminals(
-            "[terminals.x]\napp = \"/X.app\"\nlaunch = [\"{app}/x\", \"-e\", \"{command}\"]\nenv = { CONF = \"/base\", KEEP = \"1\" }\nfeatures.smooth-scroll = { env = { CONF = \"/smooth\" }, args = [\"-o\", \"pixels=yes\"] }\n[terminals.y]\napp = \"/Y.app\"\nlaunch = \"open\"\nfeatures.smooth-scroll = { args = [\"--smooth\"] }\n",
+            "[terminals.x]\napp = \"/X.app\"\nlaunch = [\"{app}/x\", \"-e\", \"{command}\"]\nenv = { CONF = \"/base\", KEEP = \"1\" }\nfeatures.smooth-scroll = { env = { CONF = \"/smooth\" }, args = [\"-o\", \"pixels=yes\"] }\n[terminals.y]\napp = \"/Y.app\"\nlaunch = \"open\"\nargs = [\"-Profile\", \"base\"]\nfeatures.smooth-scroll = { args = [\"--smooth\"] }\n",
         )
         .unwrap();
         let x = &read.terminals["x"];
@@ -569,7 +573,13 @@ mod tests {
             ["/X.app/x", "-o", "pixels=yes", "-e", "/r"]
         );
         assert_eq!(x.with_feature("ligatures").unwrap(), None);
-        assert!(read.terminals["y"].with_feature("smooth-scroll").is_err());
+        // Of a launch by `open`, the feature's after the base's `args`.
+        let y = read.terminals["y"]
+            .with_feature("smooth-scroll")
+            .unwrap()
+            .unwrap();
+        assert_eq!(y.args, ["-Profile", "base", "--smooth"]);
+        assert_eq!(read.terminals["x"].args, Vec::<String>::new());
     }
 
     #[test]

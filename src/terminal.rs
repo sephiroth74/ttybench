@@ -61,8 +61,8 @@ pub fn script(dir: &Path, name: &str, body: &str) -> io::Result<PathBuf> {
 /// Launches the terminal `name` of `terminal` running `command`, a script
 /// that its owner may run, in `cwd`, of `env` beside its config's
 /// environment. A launch by `open` opens a `.command` script beside
-/// `command` that runs it, and takes the app's new process, which it waits
-/// for [`OPEN_WAIT`].
+/// `command` that runs it, the terminal's `args` after `--args`, and takes
+/// the app's new process, which it waits for [`OPEN_WAIT`].
 pub fn launch(
     name: &str,
     terminal: &Terminal,
@@ -117,8 +117,11 @@ pub fn launch(
             for (name, value) in &variables {
                 open.arg("--env").arg(format!("{name}={value}"));
             }
+            open.arg(&opened);
+            if !terminal.args.is_empty() {
+                open.arg("--args").args(&terminal.args);
+            }
             let status = open
-                .arg(&opened)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

@@ -64,8 +64,8 @@ pub fn cached_bundle(executable: &Path) -> io::Result<PathBuf> {
 }
 
 /// The floor of `measured`, of the floor's bundle `bundle`: launched as
-/// the terminal is, by `open` or by its executable, of no environment of
-/// the terminal's.
+/// the terminal is, by `open` or by its executable, of no environment nor
+/// arguments of the terminal's.
 pub fn terminal_of(measured: &Terminal, bundle: &Path) -> Terminal {
     let launch = match measured.launch {
         Launch::Open => Launch::Open,
@@ -75,6 +75,7 @@ pub fn terminal_of(measured: &Terminal, bundle: &Path) -> Terminal {
         app: bundle.to_path_buf(),
         launch,
         env: Default::default(),
+        args: Vec::new(),
         beside: None,
         features: Default::default(),
         quit: Default::default(),
@@ -138,6 +139,7 @@ mod tests {
             app: PathBuf::from("/Applications/Lokyr.app"),
             launch: Launch::Open,
             env: [("XDG_CONFIG_HOME".to_owned(), "/tmp/x".to_owned())].into(),
+            args: vec!["-Profile".to_owned(), "base".to_owned()],
             beside: None,
             features: Default::default(),
             quit: Default::default(),
@@ -145,6 +147,7 @@ mod tests {
         let floor = terminal_of(&opened, bundle);
         assert_eq!(floor.launch, Launch::Open);
         assert!(floor.env.is_empty());
+        assert!(floor.args.is_empty());
         let direct = Terminal {
             launch: Launch::Argv(vec![
                 "{app}/Contents/MacOS/kitty".to_owned(),

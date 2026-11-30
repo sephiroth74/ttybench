@@ -149,9 +149,10 @@ launch = "open"
 | `app` | The app's bundle, a path absolute or from `~`. Its version, and its build where that differs, go into each record. |
 | `launch` | The program and its arguments, of `{app}` for the bundle, `{command}` for the script that ttybench runs in the terminal, and `{cwd}` for the folder it starts in. A terminal that takes no command on its command line, as Terminal.app, iTerm2 or Warp, uses `"open"`: ttybench opens a `.command` script with the app, through `open -n -a`. |
 | `env` | More environment variables for the terminal, as `XDG_CONFIG_HOME`, the folder of its config of the benchmarks; `~` expands. |
+| `args` | Of a launch by `"open"`, the arguments that its app gets after `--args`, as `["-ApplePersistenceIgnoreState", "YES"]`, which keeps a Mac app from opening its saved windows; macOS takes `-<key> <value>` as a setting of that launch alone, though an app may write some of them into its preferences, as Terminal.app does of its profiles. |
 | `quit` | How it quits once measured: `"signal"`, the default, a `SIGTERM` to its processes, or `"app"`, its own quit, as its menu's; a `SIGKILL` past a deadline either way. |
 | `beside` | The keys that open a pane beside the measured one and give it the keyboard, `open`, and those that give it back, `back`, or where to click, `click`, for [`latency --flood`](#latency). |
-| `features.<name>` | A feature that the terminal has, and how it turns on: `env` in place of the base's variables, `args` after its program's name. See [Features](#features). |
+| `features.<name>` | A feature that the terminal has, and how it turns on: `env` in place of the base's variables, `args` after its program's name, or after its base's `args` of a launch by `"open"`. See [Features](#features). |
 
 The tools read `--terminals <file>`, else `$TTYBENCH_TERMINALS`, else `terminals.toml` in the current folder, else `~/.config/ttybench/terminals.toml`. A key is written as `cmd+shift+d`: its modifiers, `cmd`, `ctrl`, `alt` and `shift`, then a character of the US layout, or `enter`, `tab`, `space`, `escape`, `backspace`, `delete`, an arrow, `home`, `end`, `pageup`, `pagedown` or `f1` to `f8`.
 
