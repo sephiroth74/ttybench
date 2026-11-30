@@ -58,10 +58,7 @@ launch = "open"
 [terminals.iterm2]
 app = "/Applications/iTerm.app"
 launch = "open"
-# Of none of its saved windows beside the measured one; its shortcuts of a
-# keyboard's events alone, through the window server.
-args = ["-ApplePersistenceIgnoreState", "YES"]
-beside = { open = ["cmd+d"], back = ["cmd+["], to = "system" }
+beside = { open = ["cmd+d"], back = ["cmd+["] }
 
 [terminals.terminal]
 app = "/System/Applications/Utilities/Terminal.app"

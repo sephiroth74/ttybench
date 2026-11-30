@@ -444,14 +444,9 @@ impl Flood {
         )
         .map_err(|error| format!("the flood's script: {error}"))?;
         let flood = Self { script, go };
-        let to = if beside.system {
-            To::System
-        } else {
-            To::Process(pid)
-        };
         let before = launched.tree();
         for key in &beside.open {
-            keys::press_to(to, key);
+            launched.press(key);
         }
         // The pane beside takes its keys once its shell runs: a new process
         // of the terminal's, as a terminal that opens it slower than another,
@@ -461,13 +456,13 @@ impl Flood {
             thread::sleep(Duration::from_millis(50));
         }
         thread::sleep(BESIDE);
-        keys::type_text_to(to, &format!("sh {}", flood.script.display()));
+        keys::type_text(pid, &format!("sh {}", flood.script.display()));
         if let Ok(enter) = ttybench::config::Key::parse("enter") {
-            keys::press_to(to, &enter);
+            keys::press(pid, &enter);
         }
         thread::sleep(Duration::from_millis(300));
         for key in &beside.back {
-            keys::press_to(to, key);
+            launched.press(key);
         }
         if let (Some([x, y]), Some(window)) = (beside.click, launched.window()) {
             let frame = window.frame;
