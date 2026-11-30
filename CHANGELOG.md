@@ -2,7 +2,7 @@
 
 Every change that you can notice, newest first, of the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.3.0] - 2026-11-30
 
 ### Added
 
@@ -39,5 +39,6 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 - `report`: each metric's tables of medians and bootstrap intervals, the A/B of two copies of a terminal, and budgets.
 - `charts`: SVG charts of each metric, the latency's distribution, the frames in time, the GPU and the A/B, a static page of the report and its charts, and the history of a terminal along its versions.
 
+[0.3.0]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.0
 [0.2.0]: https://github.com/sephiroth74/ttybench/releases/tag/v0.2.0
 [0.1.0]: https://github.com/sephiroth74/ttybench/releases/tag/v0.1.0

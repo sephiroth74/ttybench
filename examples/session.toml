@@ -16,12 +16,19 @@ tool = "startup"
 rounds = 10
 args = ["--floor"]                   # the least app that shows a window, beside each round: window_gap_ms
 
+# The first frames that the display showed, of a trace of every process:
+# Xcode, some 150 MB a round, removed once read.
+[[run]]
+tool = "startup"
+rounds = 5
+args = ["--floor", "--first-frame"]
+
 [[run]]
 tool = "idle"
 args = ["--duration", "10"]
 
 [[run]]
-tool = "memory"
+tool = "memory"                      # its footprint, with and without its GPU's memory
 
 [[run]]
 tool = "throughput"
@@ -31,6 +38,10 @@ args = ["--text", "plain"]
 tool = "throughput"
 args = ["--text", "colors"]
 terminals = ["ghostty", "lokyr"]
+
+[[run]]
+tool = "throughput"
+args = ["--text", "numbers"]         # the lines of seq 1 10000000
 
 [[run]]
 tool = "latency"
@@ -45,6 +56,18 @@ rounds = 1
 [[run]]
 tool = "scroll"
 args = ["--by", "pixels", "--seconds", "10"]
+rounds = 2
+
+# A wheel's scroll, a frame each step: a frame's time on the CPU, of plain
+# text and of wide characters.
+[[run]]
+tool = "scroll"
+args = ["--by", "lines", "--text", "plain"]
+rounds = 2
+
+[[run]]
+tool = "scroll"
+args = ["--by", "lines", "--text", "wide"]
 rounds = 2
 
 # The same scroll of smooth scrolling on, of the terminals that have it.

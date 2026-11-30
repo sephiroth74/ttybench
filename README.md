@@ -555,7 +555,9 @@ The frames missed vary from a run to the next, from none to ten, for both.
 - **A virtual machine's GPU** tells no process's GPU time: `gpu` stops there, of its reason, and `frames` reads what Instruments' trace holds of it.
 - **The system's GPU** is the whole GPU's: `powermetrics` tells its power and its share of the time at work, not each process's. A terminal's own share is its GPU time.
 - **Shortcuts of the US layout**: `beside` sends a shortcut's character with its key, which an app that reads the key's place on another layout may not take; give it a click.
-- **Traces take room**: `frames` and `motion` ask for 2 and 4 GiB free, and remove each trace once read.
+- **A frame's time on the CPU is a mean**: `scroll`'s `frame_cpu_ms` is the processes' CPU time over a scroll divided by its frames, of every thread, not each frame's own time, which only a terminal itself could tell, nor of a print, whose frames' time would be mostly its reading of output.
+- **A first frame is the display's record's**: `startup --first-frame` takes it of the frames that Instruments' trace names as the terminal's, a terminal whose frames it names not having none; a window's capture can't take it, as ScreenCaptureKit starts once the window is there and gives its first frame some 130 ms later.
+- **Traces take room**: `frames` and `motion` ask for 2 and 4 GiB free, `startup --first-frame` 1 GiB, and remove each trace once read.
 - **Figures compare within a session**: a history of sessions tells a trend, within a few percent.
 
 ## License
