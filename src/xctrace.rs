@@ -132,6 +132,17 @@ impl Recording {
         })
     }
 
+    /// Ends the recording now, as an interrupt of `xctrace` does, and
+    /// waits for its trace to be saved: the trace.
+    pub fn stop(self) -> Result<Trace, String> {
+        if let Ok(pid) = libc::pid_t::try_from(self.child.id()) {
+            // SAFETY: an interrupt to the recording's own process, which
+            // saves its trace as it ends.
+            unsafe { libc::kill(pid, libc::SIGINT) };
+        }
+        self.finish()
+    }
+
     /// Waits for the recording to end and its trace to be saved: the trace.
     pub fn finish(mut self) -> Result<Trace, String> {
         let status = self

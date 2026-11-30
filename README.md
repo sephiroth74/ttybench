@@ -20,7 +20,7 @@ This is version 0.1.0.
 
 | Tool | What | Its metrics | It takes |
 |---|---|---|---|
-| [`startup`](#startup) | From the launch to the window, and to the shell running a command; beside the least app that shows a window, of `--floor` | `window_ms`, `ready_ms`, `floor_window_ms`, `window_gap_ms` | |
+| [`startup`](#startup) | From the launch to the window, to its first frame shown and to the shell running a command; beside the least app that shows a window, of `--floor` | `window_ms`, `ready_ms`, `floor_window_ms`, `window_gap_ms`, `first_frame_ms`, `floor_first_frame_ms`, `first_frame_gap_ms` | Xcode, of `--first-frame` |
 | [`idle`](#idle) | The CPU, the wakeups and the power of a terminal at rest | `cpu_percent`, `package_idle_wakeups_per_s`, `interrupt_wakeups_per_s`, `power_mw` | |
 | [`memory`](#memory) | The memory of its processes, with and without their GPU's | `footprint_mib`, `footprint_without_gpu_mib`, `peak_mib` | |
 | [`throughput`](#throughput) | How fast it prints a file | `written_mib_s`, `quiet_mib_s` | |
@@ -358,6 +358,12 @@ Each round launches the terminal running `ttybench-payload`, waits for its windo
 
 ```sh
 ttybench startup --terminal ghostty --rounds 10 --floor
+```
+
+`--first-frame` measures each round's first frames too: Instruments' Metal System Trace of every process, of `xctrace`, Xcode's, records the round from before its first launch, and the display's own record of the surfaces that it showed tells when the terminal's first frame showed, `first_frame_ms`, and the floor's, `floor_first_frame_ms`, which then presents one frame of a Metal layer as its window shows, as a terminal that draws on the GPU presents its own; the terminal's less the floor's of the same round is `first_frame_gap_ms`. A window shows some 10 to 30 ms before its first frame. A terminal whose frames the display's record does not name as its own is told so, and its first frame left out. Each round's trace takes some 150 MB and is removed once read; the recording of every process slows the Mac a little, so that these figures compare with another session's of `--first-frame` alone, which their records' `first_frame` condition tells. A window capture can't take a first frame: ScreenCaptureKit starts only once the window is there, and takes some 130 ms to its first frame of it.
+
+```sh
+ttybench startup --terminal ghostty --rounds 10 --floor --first-frame
 ```
 
 ### idle

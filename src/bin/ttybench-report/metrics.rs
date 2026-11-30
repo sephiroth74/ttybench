@@ -41,6 +41,24 @@ const KNOWN: &[(&str, &str, &str, Option<Better>)] = &[
         "Its window after the floor app's",
         Some(Better::Lower),
     ),
+    (
+        "startup",
+        "first_frame_ms",
+        "From the launch to its first frame shown",
+        Some(Better::Lower),
+    ),
+    (
+        "startup",
+        "floor_first_frame_ms",
+        "From the launch to the floor app's first frame shown",
+        Some(Better::Lower),
+    ),
+    (
+        "startup",
+        "first_frame_gap_ms",
+        "Its first frame after the floor app's",
+        Some(Better::Lower),
+    ),
     ("idle", "cpu_percent", "Its CPU", Some(Better::Lower)),
     (
         "idle",

@@ -4,6 +4,12 @@
 //! terminal. Of `--bundle <folder>`, it makes its app's bundle there, of
 //! its own executable, for a launch by `open`, and prints its path.
 //!
+//! Of the environment's `TTYBENCH_FLOOR_METAL`, its window's content is a
+//! Metal layer, of which it presents one frame as the window shows, as a
+//! terminal that draws on the GPU presents its own: the display's record
+//! in Instruments' trace tells that frame as it tells a terminal's, which
+//! an app of AppKit's drawing alone it does not.
+//!
 //! ```text
 //! ttybench-floor [--bundle <folder>]
 //! ```
@@ -17,9 +23,16 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
     NSWindow, NSWindowStyleMask,
 };
+use objc2_core_foundation::CGSize;
 use objc2_foundation::{
     NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
+use objc2_metal::{
+    MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLLoadAction, MTLPixelFormat,
+    MTLRenderPassDescriptor, MTLStoreAction,
+};
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use ttybench::cli::Args;
 use ttybench::floor;
 
@@ -49,10 +62,57 @@ fn run() -> Result<(), String> {
     // `init` on the main thread.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    let _window = window(mtm);
+    let metal = std::env::var_os("TTYBENCH_FLOOR_METAL").is_some();
+    let window = window(mtm);
+    let _layer = if metal {
+        Some(present_metal(&window)?)
+    } else {
+        None
+    };
     app.activate();
     app.run();
     Ok(())
+}
+
+/// Makes `window`'s content a Metal layer and presents one frame of it, of
+/// one color: the layer, which the app keeps as it runs.
+fn present_metal(window: &NSWindow) -> Result<Retained<CAMetalLayer>, String> {
+    let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
+    let queue = device.newCommandQueue().ok_or("no Metal command queue")?;
+    let view = window
+        .contentView()
+        .ok_or("the window has no content view")?;
+    let layer = CAMetalLayer::new();
+    layer.setDevice(Some(&device));
+    layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+    let scale = window.backingScaleFactor();
+    let size = view.frame().size;
+    layer.setContentsScale(scale);
+    layer.setDrawableSize(CGSize::new(size.width * scale, size.height * scale));
+    // The view hosts the layer, which AppKit draws nothing into.
+    view.setLayer(Some(&layer));
+    view.setWantsLayer(true);
+    let drawable = layer.nextDrawable().ok_or("no drawable of the layer")?;
+    let pass = MTLRenderPassDescriptor::new();
+    // SAFETY: a render pass has a first color attachment.
+    let attachment = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+    attachment.setTexture(Some(&drawable.texture()));
+    attachment.setLoadAction(MTLLoadAction::Clear);
+    attachment.setStoreAction(MTLStoreAction::Store);
+    attachment.setClearColor(MTLClearColor {
+        red: 0.2,
+        green: 0.3,
+        blue: 0.4,
+        alpha: 1.0,
+    });
+    let buffer = queue.commandBuffer().ok_or("no Metal command buffer")?;
+    let encoder = buffer
+        .renderCommandEncoderWithDescriptor(&pass)
+        .ok_or("no Metal render encoder")?;
+    encoder.endEncoding();
+    buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
+    buffer.commit();
+    Ok(layer)
 }
 
 define_class!(

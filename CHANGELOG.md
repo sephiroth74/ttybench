@@ -7,6 +7,7 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 ### Added
 
 - `memory`'s footprint without the GPU's memory, `footprint_without_gpu_mib`: each process's footprint less what Apple's `footprint` counts of its GPU (IOSurface, IOAccelerator, the graphics ledger), so that terminals compare of their own data alone.
+- `startup --first-frame`: the first frame that the display showed of the terminal and of the floor, of Instruments' Metal System Trace of every process recorded from before each round's launches, and their gap, `first_frame_ms`, `floor_first_frame_ms` and `first_frame_gap_ms`; the floor presents one frame of a Metal layer of `TTYBENCH_FLOOR_METAL`.
 - `scroll`'s frame time on the CPU, `frame_cpu_ms`: the terminal's processes' CPU time over the scroll, of every thread, divided by the frames that showed the text moved; and `scroll --text wide`, its lines of ideographs, two cells each, of the payload's `lines --text wide`.
 - `throughput --text numbers`: the lines of `seq 1 <count>`, 10 000 000 by default of `--count`, short lines whose newlines and scrolls cost more than their bytes.
 
