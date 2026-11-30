@@ -100,6 +100,11 @@ pub struct Beside {
     /// left, as `[0.5, 0.25]` in a pane above the other.
     #[serde(default)]
     pub click: Option<[f64; 2]>,
+    /// Whether its keys, and the flood's command typed in it, go through
+    /// the window server to the app in front, `to = "system"`, rather than
+    /// to the terminal's process: an app may take its shortcuts of a
+    /// keyboard's events alone, as iTerm2 does.
+    pub system: bool,
 }
 
 /// A pane beside's fields as they are written, before they are checked.
@@ -111,6 +116,8 @@ struct BesideFields {
     back: Vec<Key>,
     #[serde(default)]
     click: Option<[f64; 2]>,
+    #[serde(default)]
+    to: Option<String>,
 }
 
 impl TryFrom<BesideFields> for Beside {
@@ -132,10 +139,20 @@ impl TryFrom<BesideFields> for Beside {
                 "`click` takes shares of the window from 0 to 1, not {click:?}"
             ));
         }
+        let system = match fields.to.as_deref() {
+            None | Some("process") => false,
+            Some("system") => true,
+            Some(other) => {
+                return Err(format!(
+                    "`beside`'s keys go `to` \"process\" or \"system\", not \"{other}\""
+                ));
+            }
+        };
         Ok(Self {
             open: fields.open,
             back: fields.back,
             click: fields.click,
+            system,
         })
     }
 }
@@ -496,13 +513,15 @@ mod tests {
         assert!(beside.open[1].option && beside.open[1].command && beside.open[1].key == "i");
         assert!(beside.back[0].command && beside.back[0].key == "+");
         assert_eq!(beside.click, None);
+        assert!(!beside.system);
         let clicked = terminals(
-            "[terminals.y]\napp = \"/Y.app\"\nlaunch = \"open\"\nbeside = { open = [\"cmd+enter\"], click = [0.5, 0.25] }\n",
+            "[terminals.y]\napp = \"/Y.app\"\nlaunch = \"open\"\nbeside = { open = [\"cmd+enter\"], click = [0.5, 0.25], to = \"system\" }\n",
         )
         .unwrap();
         let beside = clicked.terminals["y"].beside.as_ref().unwrap();
         assert!(beside.back.is_empty());
         assert_eq!(beside.click, Some([0.5, 0.25]));
+        assert!(beside.system);
         assert_eq!(
             x.argv(Path::new("/r"), Path::new("/w")).unwrap(),
             [
@@ -550,6 +569,10 @@ mod tests {
             (
                 "[terminals.x]\napp = \"/X.app\"\nlaunch = \"open\"\nbeside = { open = [\"cmd+d\"], click = [0.5, 2] }\n",
                 "shares",
+            ),
+            (
+                "[terminals.x]\napp = \"/X.app\"\nlaunch = \"open\"\nbeside = { open = [\"cmd+d\"], back = [\"cmd+[\"], to = \"window\" }\n",
+                "not \"window\"",
             ),
         ] {
             let error = terminals(text).unwrap_err();

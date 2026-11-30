@@ -6,6 +6,7 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 
 ### Added
 
+- `beside`'s `to = "system"`: its keys and the flood's command go through the window server to the app in front, for an app that takes its shortcuts of a keyboard's events alone, as iTerm2 does of its ⌘D, which a key posted to its process split not.
 - A terminal's `args`, of a launch by `"open"`: the arguments that its app gets after `--args`, as `-ApplePersistenceIgnoreState YES`, which keeps a Mac app from opening its saved windows beside the measured one; a feature's `args` of such a terminal come after them, where they were refused.
 
 ### Fixed

@@ -290,7 +290,7 @@ pub fn scroll(x: f64, y: f64, scroll: Scroll) {
 /// the text `text` if one: the character that the key types on the US
 /// layout, which an app that matches its shortcuts by their characters,
 /// as a menu does, then reads whatever the keyboard's layout.
-fn post(pid: libc::pid_t, code: u16, down: bool, flags: CGEventFlags, text: Option<char>) {
+fn post(to: To, code: u16, down: bool, flags: CGEventFlags, text: Option<char>) {
     if let Some(event) = CGEvent::new_keyboard_event(None, code, down) {
         CGEvent::set_flags(Some(&event), flags);
         if let Some(character) = text {
@@ -305,15 +305,30 @@ fn post(pid: libc::pid_t, code: u16, down: bool, flags: CGEventFlags, text: Opti
                 );
             }
         }
-        CGEvent::post_to_pid(pid, Some(&event));
+        send(to, &event);
     }
     thread::sleep(PAUSE);
+}
+
+/// Posts `event` to `to`.
+fn send(to: To, event: &CGEvent) {
+    match to {
+        To::Process(pid) => CGEvent::post_to_pid(pid, Some(event)),
+        To::System => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)),
+    }
 }
 
 /// Presses and releases `key` in the process `pid`, each modifier pressed
 /// before it and released after, as a keyboard sends them; whether the key
 /// has a code to press.
 pub fn press(pid: libc::pid_t, key: &Key) -> bool {
+    press_to(To::Process(pid), key)
+}
+
+/// Presses and releases `key` to `to`, as [`press`] does to a process: of
+/// the window server, to the app in front, for an app that takes its
+/// shortcuts of a keyboard's events alone.
+pub fn press_to(to: To, key: &Key) -> bool {
     let Some((code, shifted)) = code(&key.key) else {
         return false;
     };
@@ -342,13 +357,13 @@ pub fn press(pid: libc::pid_t, key: &Key) -> bool {
     let mut flags = CGEventFlags::empty();
     for &(modifier, flag) in &held {
         flags |= flag;
-        post(pid, modifier, true, flags, None);
+        post(to, modifier, true, flags, None);
     }
-    post(pid, code, true, flags, text);
-    post(pid, code, false, flags, text);
+    post(to, code, true, flags, text);
+    post(to, code, false, flags, text);
     for &(modifier, flag) in held.iter().rev() {
         flags &= !flag;
-        post(pid, modifier, false, flags, None);
+        post(to, modifier, false, flags, None);
     }
     true
 }
@@ -356,6 +371,11 @@ pub fn press(pid: libc::pid_t, key: &Key) -> bool {
 /// Types `text` in the process `pid`, a character at a time, each of its
 /// text alone, whatever the keyboard's layout, as Typometer types.
 pub fn type_text(pid: libc::pid_t, text: &str) {
+    type_text_to(To::Process(pid), text);
+}
+
+/// Types `text` to `to`, as [`type_text`] does to a process.
+pub fn type_text_to(to: To, text: &str) {
     for character in text.chars() {
         let mut units = [0u16; 2];
         let units = character.encode_utf16(&mut units);
@@ -371,7 +391,7 @@ pub fn type_text(pid: libc::pid_t, text: &str) {
                         units.as_ptr(),
                     );
                 }
-                CGEvent::post_to_pid(pid, Some(&event));
+                send(to, &event);
             }
             thread::sleep(PAUSE);
         }
