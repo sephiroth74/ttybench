@@ -3,11 +3,13 @@
 //! scrollback; captures the terminal's window; scrolls it, as a trackpad
 //! does, of precise pixels, its fingers' swipes and their momentum, or as a
 //! mouse wheel does, of lines; and counts the frames that the window server
-//! took of the text moved: the frames a second, and the gaps between them.
+//! took of the text moved: the frames a second, and the gaps between them;
+//! and a frame's time on the CPU: its processes' CPU time over the scroll,
+//! of every thread, divided by those frames.
 //!
 //! ```text
 //! ttybench-scroll --terminal <name> [--terminals <file>] [--feature <name>] [--by pixels|lines]
-//!                 [--seconds <n>] [--rate <n>] [--amplitude <points>]
+//!                 [--text plain|wide] [--seconds <n>] [--rate <n>] [--amplitude <points>]
 //!                 [--source window|screen] [--awake on|off]
 //!                 [--rounds <n>] [--pause <seconds>] [--session <folder>]
 //! ```
@@ -41,7 +43,7 @@ use ttybench::frames::{self, Frame, Rect};
 use ttybench::payload::{self, Payload};
 use ttybench::results::{self, Machine, Record, Session};
 use ttybench::scroll::{self as pattern, By, Pattern};
-use ttybench::{stats, terminal};
+use ttybench::{process, stats, terminal};
 
 /// How long a round waits for the terminal's window, its payload and its
 /// lines.
@@ -74,14 +76,18 @@ struct Settings {
     pattern: Pattern,
     source: Source,
     awake: bool,
+    /// Whether the lines are of wide characters, ideographs of two cells.
+    wide: bool,
 }
 
 /// A round's figures: the frames a second, and the gaps between them, in
-/// milliseconds.
+/// milliseconds; and a frame's time on the CPU, in milliseconds, its
+/// processes' over the scroll divided by its frames.
 #[derive(Clone, Debug, PartialEq)]
 struct Figures {
     frames_per_s: f64,
     gaps_ms: Vec<f64>,
+    frame_cpu_ms: f64,
 }
 
 fn run() -> Result<(), String> {
@@ -100,6 +106,7 @@ fn run() -> Result<(), String> {
             "session",
             "source",
             "awake",
+            "text",
         ],
         &[],
     )?;
@@ -127,6 +134,11 @@ fn run() -> Result<(), String> {
             "off" => false,
             other => return Err(format!("--awake takes on or off, not `{other}`")),
         },
+        wide: match args.value("text").unwrap_or("plain") {
+            "plain" => false,
+            "wide" => true,
+            other => return Err(format!("--text takes plain or wide, not `{other}`")),
+        },
     };
     if settings.pattern.seconds < pattern::PERIOD || settings.pattern.rate < 4.0 {
         return Err(format!(
@@ -148,11 +160,12 @@ fn run() -> Result<(), String> {
         let gaps = stats::summary(&figures.gaps_ms);
         eprintln!(
             "{name} round {}/{rounds}: {:.1} frames/s, gaps of {:.1} ms at the median and \
-             {:.1} at the 95th percentile",
+             {:.1} at the 95th percentile, {:.3} ms of the CPU a frame",
             at + 1,
             figures.frames_per_s,
             gaps.map_or(f64::NAN, |gaps| gaps.median),
             gaps.map_or(f64::NAN, |gaps| gaps.p95),
+            figures.frame_cpu_ms,
         );
         measured.push(figures);
         if at + 1 < rounds {
@@ -166,6 +179,10 @@ fn run() -> Result<(), String> {
     }
     conditions.insert("rounds".into(), rounds.into());
     conditions.insert("by".into(), settings.pattern.by.name().into());
+    conditions.insert(
+        "text".into(),
+        if settings.wide { "wide" } else { "plain" }.into(),
+    );
     conditions.insert("seconds".into(), settings.pattern.seconds.into());
     conditions.insert("awake".into(), settings.awake.into());
     conditions.insert(
@@ -199,9 +216,11 @@ fn run() -> Result<(), String> {
             frames.count
         );
     }
+    let cpu: Vec<f64> = measured.iter().map(|f| f.frame_cpu_ms).collect();
     for (metric, unit, samples) in [
         ("frames_per_s", "frames/s", frames),
         ("frame_gap_ms", "ms", gaps),
+        ("frame_cpu_ms", "ms", cpu),
     ] {
         session
             .append(&Record {
@@ -228,8 +247,12 @@ fn round(
     settings: Settings,
 ) -> Result<Figures, String> {
     let _awake = settings.awake.then(Awake::start);
-    let payload =
-        Payload::new(binary, &pattern::PAYLOAD).map_err(|error| format!("the payload: {error}"))?;
+    let lines: &[&str] = if settings.wide {
+        &pattern::WIDE_PAYLOAD
+    } else {
+        &pattern::PAYLOAD
+    };
+    let payload = Payload::new(binary, lines).map_err(|error| format!("the payload: {error}"))?;
     let (launched, _) = terminal::launch_ready(name, terminal, &payload, home, TIMEOUT)?;
     let measured = payload
         .wait("done", TIMEOUT)
@@ -277,6 +300,10 @@ fn measure(
     }
     let events = pattern::plan(settings.pattern);
     let tick = settings.pattern.tick();
+    // The processes' CPU time over the scroll, of every thread: its input's,
+    // its view's and its frames'.
+    let tree = launched.tree();
+    let before = process::usages(&tree);
     let (done, ended) = mpsc::channel();
     let scroller = thread::spawn(move || {
         let span = pattern::post(x, y, &events, tick);
@@ -302,6 +329,7 @@ fn measure(
     let (start, end) = scroller
         .join()
         .map_err(|_| "the scroll's thread failed".to_owned())?;
+    let cpu_ns = process::used_between(&before, &process::usages(&tree)).cpu_ns;
     // The frames that the scroll's last events moved come after them.
     let until = Instant::now() + Duration::from_millis(100);
     while let Some(left) = until.checked_duration_since(Instant::now()) {
@@ -316,13 +344,15 @@ fn measure(
         }
         last = Some(frame);
     }
-    figures(&shown, start, end).ok_or_else(|| format!("{name} showed no frame of the scroll"))
+    figures(&shown, start, end, cpu_ns)
+        .ok_or_else(|| format!("{name} showed no frame of the scroll"))
 }
 
 /// The figures of frames taken at `shown`, of the scroll's span from
-/// `start` to `end`: the frames within it a second, and the gaps between
-/// them; none of no frame.
-fn figures(shown: &[u64], start: u64, end: u64) -> Option<Figures> {
+/// `start` to `end`, over which the processes took `cpu_ns` of the CPU: the
+/// frames within it a second, the gaps between them, and that time a
+/// frame; none of no frame.
+fn figures(shown: &[u64], start: u64, end: u64, cpu_ns: u64) -> Option<Figures> {
     let within: Vec<u64> = shown
         .iter()
         .copied()
@@ -338,6 +368,7 @@ fn figures(shown: &[u64], start: u64, end: u64) -> Option<Figures> {
             .windows(2)
             .map(|pair| (pair[1] - pair[0]) as f64 / 1e6)
             .collect(),
+        frame_cpu_ms: cpu_ns as f64 / 1e6 / within.len() as f64,
     })
 }
 
@@ -353,10 +384,13 @@ mod tests {
         let shown: Vec<u64> = std::iter::once(start - 5_000_000)
             .chain((1..=240).map(|at| start + (at as f64 * period) as u64))
             .collect();
-        let all = figures(&shown, start, start + 2_000_000_000).unwrap();
+        // Of 480 ms of the CPU over the span.
+        let all = figures(&shown, start, start + 2_000_000_000, 480_000_000).unwrap();
         assert!((all.frames_per_s - 120.0).abs() < 0.6, "{all:?}");
         assert_eq!(all.gaps_ms.len(), 239);
         assert!(all.gaps_ms.iter().all(|&gap| (gap - 8.33).abs() < 0.01));
-        assert_eq!(figures(&[], 0, 1), None);
+        // The frame before the span counts not.
+        assert!((all.frame_cpu_ms - 2.0).abs() < 1e-9, "{all:?}");
+        assert_eq!(figures(&[], 0, 1, 0), None);
     }
 }

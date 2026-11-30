@@ -115,6 +115,12 @@ const KNOWN: &[(&str, &str, &str, Option<Better>)] = &[
         Some(Better::Lower),
     ),
     (
+        "scroll",
+        "frame_cpu_ms",
+        "A frame's time on the CPU",
+        Some(Better::Lower),
+    ),
+    (
         "gpu",
         "terminal_gpu_ms_per_s",
         "Its GPU time a second",

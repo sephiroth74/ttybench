@@ -7,7 +7,8 @@
 //! ```text
 //! ttybench-payload [--fifo <path>] [--exit] <workload> [options]
 //!   rest  [--seconds <n>]                 rest, of no output
-//!   lines [--count <n>] [--width <n>]     print lines of a width, numbered
+//!   lines [--count <n>] [--width <n>] [--text plain|wide]
+//!                                         print lines of a width, numbered
 //!   cat   --file <path>                   print a file, timed to its last byte
 //!   keys  [--count <n>] [--echo tty|payload] [--line <n>]
 //!                                         read keys, each told
@@ -30,10 +31,22 @@ use ttybench::clock::now_ns;
 
 /// What the payload does once ready.
 enum Workload {
-    Rest { seconds: Option<u64> },
-    Lines { count: u64, width: usize },
-    Cat { file: PathBuf },
-    Keys { count: u64, echo: Echo, line: u64 },
+    Rest {
+        seconds: Option<u64>,
+    },
+    Lines {
+        count: u64,
+        width: usize,
+        wide: bool,
+    },
+    Cat {
+        file: PathBuf,
+    },
+    Keys {
+        count: u64,
+        echo: Echo,
+        line: u64,
+    },
 }
 
 /// Who echoes the keys that `keys` reads.
@@ -44,6 +57,10 @@ enum Echo {
     /// The payload, in raw mode.
     Payload,
 }
+
+/// The ideographs of `lines --text wide`, each two cells wide: 26 unlike
+/// each other, as the letters of a plain line.
+const IDEOGRAPHS: &str = "漢字仮名文字幅広試験東京大阪山川海空雨雪風花鳥月星光";
 
 /// Its arguments.
 struct Options {
@@ -140,6 +157,11 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             count: number("count", Some(1000))?.unwrap_or(1000),
             width: usize::try_from(number("width", Some(80))?.unwrap_or(80))
                 .map_err(|e| e.to_string())?,
+            wide: match values.get("text").map(String::as_str) {
+                None | Some("plain") => false,
+                Some("wide") => true,
+                Some(other) => return Err(format!("--text takes plain or wide, not `{other}`")),
+            },
         },
         "cat" => Workload::Cat {
             file: values
@@ -181,16 +203,23 @@ fn run(workload: &Workload, events: &mut Events) -> io::Result<Value> {
             }
             Ok(json!({ "event": "done", "workload": "rest", "time_ns": now_ns() }))
         }
-        Workload::Lines { count, width } => {
+        Workload::Lines { count, width, wide } => {
             // Each line's letters start a letter on from the last's, so that
-            // no two lines near each other look alike.
-            let letters: String = (0..*width + 26)
-                .map(|at| char::from(b'a' + u8::try_from(at % 26).unwrap_or(0)))
-                .collect();
+            // no two lines near each other look alike; of `wide`, ideographs
+            // of two cells each, as many as fill the width.
+            let letters: Vec<char> = if *wide {
+                IDEOGRAPHS.chars().cycle().take(*width / 2 + 26).collect()
+            } else {
+                (0..*width + 26)
+                    .map(|at| char::from(b'a' + u8::try_from(at % 26).unwrap_or(0)))
+                    .collect()
+            };
+            let length = if *wide { *width / 2 } else { *width };
             let started = now_ns();
             for at in 0..*count {
                 let from = usize::try_from(at % 26).unwrap_or(0);
-                writeln!(out, "{at:>8} {}", &letters[from..from + *width])?;
+                let line: String = letters[from..from + length].iter().collect();
+                writeln!(out, "{at:>8} {line}")?;
             }
             out.flush()?;
             let ended = now_ns();

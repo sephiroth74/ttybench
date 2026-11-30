@@ -7,6 +7,7 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 ### Added
 
 - `memory`'s footprint without the GPU's memory, `footprint_without_gpu_mib`: each process's footprint less what Apple's `footprint` counts of its GPU (IOSurface, IOAccelerator, the graphics ledger), so that terminals compare of their own data alone.
+- `scroll`'s frame time on the CPU, `frame_cpu_ms`: the terminal's processes' CPU time over the scroll, of every thread, divided by the frames that showed the text moved; and `scroll --text wide`, its lines of ideographs, two cells each, of the payload's `lines --text wide`.
 - `throughput --text numbers`: the lines of `seq 1 <count>`, 10 000 000 by default of `--count`, short lines whose newlines and scrolls cost more than their bytes.
 
 ## [0.2.0] - 2026-11-25

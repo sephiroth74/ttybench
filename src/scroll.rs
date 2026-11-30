@@ -14,6 +14,12 @@ use crate::keys::{self, Scroll};
 /// enough for a long scrollback, numbered, each unlike its neighbours.
 pub const PAYLOAD: [&str; 5] = ["lines", "--count", "50000", "--width", "60"];
 
+/// [`PAYLOAD`] of wide characters, ideographs of two cells each, as many
+/// cells a line.
+pub const WIDE_PAYLOAD: [&str; 7] = [
+    "lines", "--count", "50000", "--width", "60", "--text", "wide",
+];
+
 /// The period of the scroll's pattern, up then down, in seconds.
 pub const PERIOD: f64 = 2.0;
 

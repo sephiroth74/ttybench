@@ -25,7 +25,7 @@ This is version 0.1.0.
 | [`memory`](#memory) | The memory of its processes, with and without their GPU's | `footprint_mib`, `footprint_without_gpu_mib`, `peak_mib` | |
 | [`throughput`](#throughput) | How fast it prints a file | `written_mib_s`, `quiet_mib_s` | |
 | [`latency`](#latency) | From a key's press to the frame that shows it, beside a flood too | `latency_ms`, `missed_keys` | Screen Recording, Accessibility |
-| [`scroll`](#scroll) | The frames that show the text moved as you scroll | `frames_per_s`, `frame_gap_ms` | Screen Recording, Accessibility |
+| [`scroll`](#scroll) | The frames that show the text moved as you scroll, and a frame's time on the CPU | `frames_per_s`, `frame_gap_ms`, `frame_cpu_ms` | Screen Recording, Accessibility |
 | [`gpu`](#gpu) | Its GPU time and WindowServer's, and the system's GPU | `terminal_gpu_ms_per_s`, `window_server_gpu_ms_per_s`, `gpu_power_mw`, `gpu_active_percent`, `gpu_freq_mhz` | Accessibility to scroll, `sudo` for the system's |
 | [`frames`](#frames) | Each frame on the GPU and on the display | `frame_gpu_ms`, `frames_per_s`, `frame_gap_ms`, `refreshes_with_frame`, `frames_shown_per_s`, `frames_dropped` | Xcode, Accessibility to scroll |
 | [`motion`](#motion) | Its window dragged or resized: frames, misses, the compositor's delay | `frames_per_s`, `missed_frames`, `compositor_delay_ms`, `terminal_cpu_percent`, `window_server_cpu_percent` | Xcode, Accessibility |
@@ -446,18 +446,20 @@ Both measured two terminals in one session, on a display at 60 Hz, the Mac left 
 
 ### scroll
 
-How smoothly a terminal scrolls: the frames a second that it shows while you scroll, and how steady they come.
+How smoothly a terminal scrolls: the frames a second that it shows while you scroll, how steady they come, and what each frame costs it on the CPU.
 
 ```sh
 ttybench scroll --terminal ghostty --by pixels --seconds 10
 ttybench scroll --terminal ghostty --by lines
+ttybench scroll --terminal ghostty --text wide
 ```
 
-Each round launches the terminal running `ttybench-payload`, which prints 50 000 numbered lines, then scrolls its window and captures it, counting the frames that show the text moved, and the gaps between them.
+Each round launches the terminal running `ttybench-payload`, which prints 50 000 numbered lines, then scrolls its window and captures it, counting the frames that show the text moved, and the gaps between them. `--text wide` prints them of ideographs, two cells each, which take a terminal's fonts and its cache of glyphs otherwise than plain letters.
 
 - **`--by pixels`**, the default, scrolls as a trackpad does: each period of 2 seconds swipes up `--amplitude` points, 200 by default, over half a second, `--rate` events a second, 120 by default, then lets its momentum slow over the next half second, then the same down, so that the view moves throughout. **`--by lines`** turns a mouse wheel a step at a time, 20 steps a second, up for a second, then down.
 - **The frames are those that the window server took**, as it took them. Which of them each refresh of the display showed is the display's own record: a terminal that draws in step with the display's refreshes gives frames a whole number of refreshes apart, one that draws at a pace of its own gives frames between them, of which a refresh shows the last.
 - **Leave the mouse and the trackpad alone**: the scroll goes through the window server to the window under the pointer, which ttybench moves to the window's middle. macOS keeps the app that someone uses in front as a terminal launches: ttybench brings the terminal's app to the front through the Accessibility permission where another app's window covers it, and stops, of its reason, where it can't. `motion`, and `gpu` and `frames` of a scroll do alike.
+- **A frame's time on the CPU**, `frame_cpu_ms`, is the CPU time that the terminal's processes took over the scroll, of every thread, its input's, its view's and its drawing's, divided by the frames that showed the text moved: a scroll prints nothing, so that the time is the frames' work and not its reading of output. It is a mean of each round, not each frame's time, which only the terminal itself could tell; a trace of `frames` adds Instruments' own work to the process it records, so that it tells no CPU time.
 - **`--source` and `--awake`** are latency's.
 
 ### gpu
