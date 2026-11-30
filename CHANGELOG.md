@@ -8,6 +8,10 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 
 - A terminal's `args`, of a launch by `"open"`: the arguments that its app gets after `--args`, as `-ApplePersistenceIgnoreState YES`, which keeps a Mac app from opening its saved windows beside the measured one; a feature's `args` of such a terminal come after them, where they were refused.
 
+### Fixed
+
+- `latency --flood` waits for the pane beside to show its shell, up to 5 seconds, before it types the flood's command: a terminal that opens the pane slower, or a shell whose profile starts slower, lost the command, and the flood told no `yes`.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added

@@ -78,8 +78,13 @@ const AFTER: Duration = Duration::from_millis(30);
 /// layout, which types `.` on most layouts, as Typometer's key does.
 const LETTER: &str = ".";
 
-/// How long the pane beside takes to start its shell, at most.
+/// The pause after the pane beside's new process shows, as its shell
+/// starts and reads its line.
 const BESIDE: Duration = Duration::from_millis(1500);
+
+/// The most that the pane beside takes to show a new process, its shell,
+/// after the keys that open it.
+const BESIDE_WAIT: Duration = Duration::from_secs(5);
 
 /// The refresh of a display that tells none, in hertz.
 const REFRESH_HZ: f64 = 60.0;
@@ -439,8 +444,16 @@ impl Flood {
         )
         .map_err(|error| format!("the flood's script: {error}"))?;
         let flood = Self { script, go };
+        let before = launched.tree();
         for key in &beside.open {
             launched.press(key);
+        }
+        // The pane beside takes its keys once its shell runs: a new process
+        // of the terminal's, as a terminal that opens it slower than another,
+        // or a shell's profile that starts slower, would lose them else.
+        let deadline = Instant::now() + BESIDE_WAIT;
+        while Instant::now() < deadline && launched.tree().iter().all(|pid| before.contains(pid)) {
+            thread::sleep(Duration::from_millis(50));
         }
         thread::sleep(BESIDE);
         keys::type_text(pid, &format!("sh {}", flood.script.display()));
