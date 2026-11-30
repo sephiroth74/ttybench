@@ -2,6 +2,12 @@
 
 Every change that you can notice, newest first, of the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- `memory`'s footprint without the GPU's memory, `footprint_without_gpu_mib`: each process's footprint less what Apple's `footprint` counts of its GPU (IOSurface, IOAccelerator, the graphics ledger), so that terminals compare of their own data alone.
+
 ## [0.2.0] - 2026-11-25
 
 ### Added

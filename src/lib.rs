@@ -15,6 +15,7 @@ pub mod cli;
 pub mod clock;
 pub mod config;
 pub mod floor;
+pub mod footprint;
 pub mod frames;
 pub mod gpu;
 pub mod keys;

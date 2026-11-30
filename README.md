@@ -22,7 +22,7 @@ This is version 0.1.0.
 |---|---|---|---|
 | [`startup`](#startup) | From the launch to the window, and to the shell running a command; beside the least app that shows a window, of `--floor` | `window_ms`, `ready_ms`, `floor_window_ms`, `window_gap_ms` | |
 | [`idle`](#idle) | The CPU, the wakeups and the power of a terminal at rest | `cpu_percent`, `package_idle_wakeups_per_s`, `interrupt_wakeups_per_s`, `power_mw` | |
-| [`memory`](#memory) | The memory of its processes | `footprint_mib`, `peak_mib` | |
+| [`memory`](#memory) | The memory of its processes, with and without their GPU's | `footprint_mib`, `footprint_without_gpu_mib`, `peak_mib` | |
 | [`throughput`](#throughput) | How fast it prints a file | `written_mib_s`, `quiet_mib_s` | |
 | [`latency`](#latency) | From a key's press to the frame that shows it, beside a flood too | `latency_ms`, `missed_keys` | Screen Recording, Accessibility |
 | [`scroll`](#scroll) | The frames that show the text moved as you scroll | `frames_per_s`, `frame_gap_ms` | Screen Recording, Accessibility |
@@ -372,7 +372,9 @@ Each round launches the terminal, lets it settle for `--settle` seconds, then re
 
 ### memory
 
-How much memory a terminal takes: the physical footprint of its processes, as Activity Monitor shows Memory, summed, now and at their peaks.
+How much memory a terminal takes: the physical footprint of its processes, as Activity Monitor shows Memory, summed, now and at their peaks, and now without the memory of their GPU.
+
+The footprint counts what the GPU holds for each process too: its surfaces, its textures and its buffers, which a larger window or a higher scale grows. `footprint_without_gpu_mib` takes them out, as Apple's `footprint` tells them apart (IOSurface, IOAccelerator and what the graphics ledger counts), so that two terminals compare of their own data alone. A process of another account, as the `login` that Terminal.app runs as root, is in neither figure, as macOS tells nothing of its memory to another account.
 
 ```sh
 ttybench memory --terminal ghostty --rounds 3

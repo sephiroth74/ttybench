@@ -68,6 +68,12 @@ const KNOWN: &[(&str, &str, &str, Option<Better>)] = &[
     ),
     (
         "memory",
+        "footprint_without_gpu_mib",
+        "Its memory's footprint without the GPU's",
+        Some(Better::Lower),
+    ),
+    (
+        "memory",
         "peak_mib",
         "Its memory's peak footprint",
         Some(Better::Lower),
