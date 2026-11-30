@@ -1,14 +1,15 @@
 //! `ttybench-throughput`: how fast a terminal prints. Each round launches
-//! the terminal running the payload, which prints a file of `--mib` MiB
-//! and tells the time to its last byte's write, as the terminal took it;
+//! the terminal running the payload, which prints a file of `--mib` MiB,
+//! or of `seq 1 <count>`'s lines of `--text numbers`, and tells the time
+//! to its last byte's write, as the terminal took it;
 //! then the tool waits for the terminal's processes to go quiet, their CPU
 //! below a share, as the terminal has drawn what it took. Two rates of
 //! each round: to the last write, and to the quiet.
 //!
 //! ```text
 //! ttybench-throughput --terminal <name> [--terminals <file>] [--feature <name>]
-//!                     [--text plain|colors|wide] [--mib <n>] [--rounds <n>]
-//!                     [--pause <seconds>] [--session <folder>]
+//!                     [--text plain|colors|wide|numbers] [--mib <n>] [--count <n>]
+//!                     [--rounds <n>] [--pause <seconds>] [--session <folder>]
 //! ```
 //!
 //! The file of each text and size is written once, into the temporary
@@ -43,6 +44,18 @@ const QUIET_STEPS: usize = 3;
 /// A mebibyte.
 const MIB: u64 = 1024 * 1024;
 
+/// The lines of `--text numbers`, of `seq 1 10000000`'s: some 75 MiB of
+/// short lines, each a newline's and a scroll's work more than its bytes.
+const NUMBERS: u64 = 10_000_000;
+
+/// How much a workload's file holds: MiB of a text's line again and again,
+/// or the count of `numbers`' lines.
+#[derive(Clone, Copy)]
+enum Size {
+    Mib(u64),
+    Count(u64),
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -62,6 +75,7 @@ fn run() -> Result<(), String> {
             "feature",
             "text",
             "mib",
+            "count",
             "rounds",
             "pause",
             "session",
@@ -71,13 +85,19 @@ fn run() -> Result<(), String> {
     let (name, terminal) = cli::terminal(&args)?;
     let text = args.value("text").unwrap_or("plain");
     let mib: u64 = args.number("mib", 256)?;
+    let count: u64 = args.number("count", NUMBERS)?;
     let rounds: usize = args.number("rounds", 5)?;
     let pause = Duration::from_secs_f64(args.number("pause", 2.0)?);
     let session = Session::open(Path::new(
         args.value("session").unwrap_or("ttybench-session"),
     ))
     .map_err(|error| format!("the session's folder: {error}"))?;
-    let file = workload_file(text, mib)?;
+    let size = if text == "numbers" {
+        Size::Count(count)
+    } else {
+        Size::Mib(mib)
+    };
+    let file = workload_file(text, size)?;
     let binary = payload::binary()?;
     let home = std::env::home_dir().unwrap_or_else(std::env::temp_dir);
     let (mut written, mut quiet) = (Vec::new(), Vec::new());
@@ -119,7 +139,10 @@ fn run() -> Result<(), String> {
         conditions.insert("feature".into(), feature.into());
     }
     conditions.insert("text".into(), text.into());
-    conditions.insert("mib".into(), mib.into());
+    match size {
+        Size::Mib(mib) => conditions.insert("mib".into(), mib.into()),
+        Size::Count(count) => conditions.insert("count".into(), count.into()),
+    };
     conditions.insert("rounds".into(), rounds.into());
     for (metric, samples) in [("written_mib_s", written), ("quiet_mib_s", quiet)] {
         if let Some(summary) = stats::summary(&samples) {
@@ -174,31 +197,35 @@ fn quiet_at(pids: &[libc::pid_t], since: u64) -> u64 {
     since
 }
 
-/// The file of `mib` MiB of the text `text`, in the temporary folder's
+/// The file of `size` of the text `text`, in the temporary folder's
 /// `ttybench-cache`: written once, whole, then kept for the runs after.
-fn workload_file(text: &str, mib: u64) -> Result<PathBuf, String> {
-    workload_file_in(&std::env::temp_dir().join(CACHE), text, mib)
+fn workload_file(text: &str, size: Size) -> Result<PathBuf, String> {
+    workload_file_in(&std::env::temp_dir().join(CACHE), text, size)
 }
 
 /// The folder of the files that the runs share, in the temporary folder.
 const CACHE: &str = "ttybench-cache";
 
-/// The file of `mib` MiB of the text `text` in `folder`, written whole of
-/// a name of its own first, then renamed, so that a run cut off leaves
-/// none half written, and kept for the runs after: `plain` lines of ASCII,
+/// The file of `size` of the text `text` in `folder`, written whole of a
+/// name of its own first, then renamed, so that a run cut off leaves none
+/// half written, and kept for the runs after: `plain` lines of ASCII,
 /// `colors` of a 256 colors' escape before each character, `wide` of CJK
-/// ideographs, two cells each.
-fn workload_file_in(folder: &Path, text: &str, mib: u64) -> Result<PathBuf, String> {
-    let path = folder.join(format!("throughput-{text}-{mib}mib.txt"));
+/// ideographs, two cells each, `numbers` the lines of `seq 1 <count>`.
+fn workload_file_in(folder: &Path, text: &str, size: Size) -> Result<PathBuf, String> {
+    let name = match size {
+        Size::Mib(mib) => format!("throughput-{text}-{mib}mib.txt"),
+        Size::Count(count) => format!("throughput-{text}-{count}.txt"),
+    };
+    let path = folder.join(&name);
     if path.is_file() {
         return Ok(path);
     }
-    std::fs::create_dir_all(folder).map_err(|error| format!("the workload's folder: {error}"))?;
-    let line: String = match text {
-        "plain" => (0..79)
+    let line: String = match (text, size) {
+        ("numbers", Size::Count(_)) => String::new(),
+        ("plain", Size::Mib(_)) => (0..79)
             .map(|at| char::from(b' ' + 1 + (at % 94) as u8))
             .collect(),
-        "colors" => {
+        ("colors", Size::Mib(_)) => {
             (0..79)
                 .map(|at| {
                     format!(
@@ -210,20 +237,34 @@ fn workload_file_in(folder: &Path, text: &str, mib: u64) -> Result<PathBuf, Stri
                 .collect::<String>()
                 + "\x1b[0m"
         }
-        "wide" => "漢字の幅は二つのセルを占めますこれは広い文字の試験です二十字".repeat(2),
-        other => return Err(format!("--text is plain, colors or wide, not `{other}`")),
+        ("wide", Size::Mib(_)) => {
+            "漢字の幅は二つのセルを占めますこれは広い文字の試験です二十字".repeat(2)
+        }
+        (other, _) => {
+            return Err(format!(
+                "--text is plain, colors, wide or numbers, not `{other}`"
+            ));
+        }
     };
-    let partial = folder.join(format!(
-        "throughput-{text}-{mib}mib.txt.{}",
-        std::process::id()
-    ));
+    std::fs::create_dir_all(folder).map_err(|error| format!("the workload's folder: {error}"))?;
+    let partial = folder.join(format!("{name}.{}", std::process::id()));
     let mut file = std::io::BufWriter::new(
         std::fs::File::create(&partial).map_err(|error| format!("the workload's file: {error}"))?,
     );
-    let mut size = 0_u64;
-    while size < mib * MIB {
-        writeln!(file, "{line}").map_err(|error| format!("the workload's file: {error}"))?;
-        size += line.len() as u64 + 1;
+    match size {
+        Size::Count(count) => {
+            for n in 1..=count {
+                writeln!(file, "{n}").map_err(|error| format!("the workload's file: {error}"))?;
+            }
+        }
+        Size::Mib(mib) => {
+            let mut written = 0_u64;
+            while written < mib * MIB {
+                writeln!(file, "{line}")
+                    .map_err(|error| format!("the workload's file: {error}"))?;
+                written += line.len() as u64 + 1;
+            }
+        }
     }
     file.flush()
         .map_err(|error| format!("the workload's file: {error}"))?;
@@ -246,10 +287,10 @@ mod tests {
             ("colors", "\x1b[38;5;1mb"),
             ("wide", "漢字"),
         ] {
-            let path = workload_file_in(&folder, text, 1).expect(text);
+            let path = workload_file_in(&folder, text, Size::Mib(1)).expect(text);
             let written = std::fs::metadata(&path).unwrap().modified().unwrap();
             // Kept: the run after prints the same file, not written again.
-            assert_eq!(workload_file_in(&folder, text, 1).unwrap(), path);
+            assert_eq!(workload_file_in(&folder, text, Size::Mib(1)).unwrap(), path);
             assert_eq!(
                 std::fs::metadata(&path).unwrap().modified().unwrap(),
                 written
@@ -281,7 +322,23 @@ mod tests {
     }
 
     #[test]
+    fn numbers_are_seq_s_lines() {
+        let folder =
+            std::env::temp_dir().join(format!("ttybench-numbers-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = workload_file_in(&folder, "numbers", Size::Count(1000)).unwrap();
+        let contents = std::fs::read_to_string(&path).unwrap();
+        let expected: String = (1..=1000).map(|n| format!("{n}\n")).collect();
+        assert_eq!(contents, expected);
+        assert!(path.ends_with("throughput-numbers-1000.txt"), "{path:?}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn an_unknown_text_is_refused() {
-        assert!(workload_file("emoji", 1).is_err());
+        assert!(workload_file("emoji", Size::Mib(1)).is_err());
+        // Nor `numbers` of a size in MiB, nor a text of a count.
+        assert!(workload_file("numbers", Size::Mib(1)).is_err());
+        assert!(workload_file("plain", Size::Count(10)).is_err());
     }
 }
