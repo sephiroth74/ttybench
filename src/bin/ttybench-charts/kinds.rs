@@ -8,8 +8,9 @@ use std::fmt::Write;
 use serde::Serialize;
 use ttybench::budget::{Budget, Change as Limit};
 use ttybench::results::Record;
+use ttybench::style::Order;
 
-use crate::model::{Group, Report, Verdict};
+use crate::model::{Group, Report, Row, Verdict};
 use crate::svg::{self, Chart, Digits, bar_path, escape, series, tick_text, ticks};
 
 /// A chart drawn: its file's name, its title, its kind, the groups that
@@ -62,18 +63,28 @@ pub fn all(report: &Report, records: &[Record]) -> Vec<Drawn> {
     for (at, group) in report.groups.iter().enumerate() {
         let key = (group.tool.as_str(), group.metric.as_str());
         let chart = if key == DISTRIBUTION {
-            distribution(report, at, records)
+            // Its distribution, then its bars, of its median and its tail.
+            let distribution = distribution(report, at, records);
+            if distribution
+                .as_ref()
+                .is_some_and(|chart| chart.kind == "distribution")
+            {
+                drawn.extend(distribution);
+                bars(report, at, records, Some("bars"))
+            } else {
+                distribution
+            }
         } else if INTERVALS.contains(&key) {
             intervals(report, at, records)
         } else if key == (GPU.0, GPU.1) {
-            gpu(report, at).or_else(|| bars(report, at, records))
+            gpu(report, at).or_else(|| bars(report, at, records, None))
         } else if key == (GPU.0, GPU.2)
             && pair_of(report, at).is_some_and(|own| gpu(report, own).is_some())
         {
             // Stacked after the terminal's own.
             None
         } else {
-            bars(report, at, records)
+            bars(report, at, records, None)
         };
         drawn.extend(chart);
     }
@@ -229,7 +240,7 @@ fn budget_mark(x: f64, y: f64) -> String {
 
 /// Bars of each terminal's median of the group at `at`, a ring of its
 /// 95th percentile, and a tick of each budget that judged it.
-fn bars(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
+fn bars(report: &Report, at: usize, records: &[Record], suffix: Option<&str>) -> Option<Drawn> {
     let group = &report.groups[at];
     if group.rows.is_empty() || group.rows.iter().any(|row| row.summary.min < 0.0) {
         return None;
@@ -237,25 +248,32 @@ fn bars(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
     let digits = digits_of(group, records);
     let unit = &group.unit;
     let heading = group.heading();
+    let rows = ordered(group);
     let mut description = format!("{heading}, in {unit}:");
-    for (index, row) in group.rows.iter().enumerate() {
+    for (index, row) in rows.iter().enumerate() {
         let summary = &row.summary;
         let _ = write!(
             description,
             "{} {}, median {}, 95th percentile {}, of {} samples",
             if index == 0 { "" } else { ";" },
-            row.terminal,
+            row.label(),
             digits.format(summary.median),
             digits.format(summary.p95),
             summary.count
         );
     }
     description.push('.');
-    let id = stem(group);
+    let id = match suffix {
+        Some(suffix) => format!("{}-{suffix}", stem(group)),
+        None => stem(group),
+    };
+    let subtitle = svg::subtitle_of(&group.tool, &group.metric);
     let mut chart = Chart::new(
         &id,
         &heading,
-        &if group
+        &if let Some(subtitle) = subtitle {
+            subtitle
+        } else if group
             .rows
             .iter()
             .any(|row| row.summary.count > 1 && row.summary.p95 > row.summary.median)
@@ -271,9 +289,8 @@ fn bars(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
     );
     let legend_y = chart.top() + 2.0;
     let top = chart.top() + 22.0;
-    let bottom = top + BAND * group.rows.len() as f64 - 6.0;
-    let limits: Vec<Vec<(f64, &Budget)>> = group
-        .rows
+    let bottom = top + BAND * rows.len() as f64 - 6.0;
+    let limits: Vec<Vec<(f64, &Budget)>> = rows
         .iter()
         .map(|row| {
             budgets_of(report, at, Some(&row.terminal))
@@ -288,8 +305,7 @@ fn bars(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
                 .collect()
         })
         .collect();
-    let highest = group
-        .rows
+    let highest = rows
         .iter()
         .map(|row| row.summary.p95.max(row.summary.median))
         .chain(limits.iter().flatten().map(|(limit, _)| *limit))
@@ -302,11 +318,11 @@ fn bars(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
     } else {
         ticks(highest, 5)
     };
-    let span = svg::width() - LEFT - RIGHT;
+    let left = left_of(rows.iter().map(|row| row.label()));
+    let span = svg::width() - left - RIGHT;
     let last = *ticks.last().unwrap_or(&1.0);
-    let scale = |value: f64| LEFT + value.max(0.0) / last * span;
-    let rings = group
-        .rows
+    let scale = |value: f64| left + value.max(0.0) / last * span;
+    let rings = rows
         .iter()
         .any(|row| row.summary.count > 1 && row.summary.p95 > row.summary.median);
     let mut items: Vec<Item<'_>> = vec![(
@@ -333,28 +349,34 @@ fn bars(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
         items.push((&budget_mark, "budget".to_owned()));
     }
     legend(&mut chart, legend_y, &items);
-    vertical_axis(&mut chart, &ticks, &scale, (top, bottom), LEFT, "");
-    for (index, row) in group.rows.iter().enumerate() {
+    vertical_axis(&mut chart, &ticks, &scale, (top, bottom), left, "");
+    for (index, row) in rows.iter().enumerate() {
         let summary = &row.summary;
-        let class = series(report.place(&row.terminal));
+        let class = svg::class_of(report.place(&row.terminal), &row.terminal);
+        let label = row.label();
         let y = top + index as f64 * BAND + (BAND - BAR) / 2.0 - 6.0;
         let middle = y + BAR / 2.0;
         let mut hit = format!(
-            "{}: median {} {unit}, 95th percentile {} {unit}, of {} samples",
-            row.terminal,
+            "{label}: median {} {unit}, 95th percentile {} {unit}, of {} samples",
             digits.format(summary.median),
             digits.format(summary.p95),
             summary.count
         );
+        // The terminal that the charts are about, of a bold label.
+        let (ink, weight) = if svg::is_focus(&row.terminal) {
+            ("primary", r#" font-weight="600""#)
+        } else {
+            ("secondary", "")
+        };
         chart.push(&format!(
-            r#"<text class="secondary" x="{:.1}" y="{:.1}" font-size="12" text-anchor="end">{}</text>"#,
-            LEFT - 10.0,
+            r#"<text class="{ink}" x="{:.1}" y="{:.1}" font-size="12"{weight} text-anchor="end">{}</text>"#,
+            left - 10.0,
             middle + 4.0,
-            escape(&row.terminal)
+            escape(&label)
         ));
         chart.push(&format!(
             r#"<path class="{class}" d="{}"/>"#,
-            bar_path(LEFT, y, (scale(summary.median) - LEFT).max(1.0), BAR)
+            bar_path(left, y, (scale(summary.median) - left).max(1.0), BAR)
         ));
         let mut end = scale(summary.median);
         if summary.count > 1 && summary.p95 > summary.median {
@@ -380,7 +402,7 @@ fn bars(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
         }
         let p95 = if summary.count > 1 {
             format!(
-                r#"<tspan class="secondary" font-weight="400"> · p95 {}</tspan>"#,
+                r#"<tspan class="secondary" font-weight="400">&#160;· p95 {}</tspan>"#,
                 digits.format(summary.p95)
             )
         } else {
@@ -410,6 +432,28 @@ fn bars(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
     })
 }
 
+/// The left margin of a chart of bars, of its labels: [`LEFT`], or wider
+/// where the longest label needs it.
+fn left_of(labels: impl Iterator<Item = String>) -> f64 {
+    labels
+        .map(|label| svg::text_width(&label, 12.0) + 18.0)
+        .fold(LEFT, f64::max)
+}
+
+/// The rows of `group` in the style's order: the session's, or the best
+/// median first of a metric of a better side.
+fn ordered(group: &Group) -> Vec<&Row> {
+    let mut rows: Vec<&Row> = group.rows.iter().collect();
+    if svg::order() == Order::Value {
+        match group.better.as_deref() {
+            Some("lower") => rows.sort_by(|a, b| a.summary.median.total_cmp(&b.summary.median)),
+            Some("higher") => rows.sort_by(|a, b| b.summary.median.total_cmp(&a.summary.median)),
+            _ => {}
+        }
+    }
+    rows
+}
+
 /// The plots' margins of the charts of a time or a share on their x axis.
 const PLOT_LEFT: f64 = 56.0;
 const PLOT_RIGHT: f64 = 28.0;
@@ -428,9 +472,9 @@ fn terminals_legend(chart: &mut Chart, report: &Report, group: &Group, y: f64) {
             r#"<text class="secondary" x="{:.1}" y="{:.1}" font-size="12">{}</text>"#,
             x + 22.0,
             y + 4.0,
-            escape(&row.terminal)
+            escape(&row.label())
         ));
-        x += 22.0 + svg::text_width(&row.terminal, 12.0) + 22.0;
+        x += 22.0 + svg::text_width(&row.label(), 12.0) + 22.0;
     }
 }
 
@@ -438,18 +482,18 @@ fn terminals_legend(chart: &mut Chart, report: &Report, group: &Group, y: f64) {
 /// samples at or under each time, whole, then its slowest tenth.
 fn distribution(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
     let group = &report.groups[at];
-    let sorted: Vec<(usize, &str, Vec<f64>)> = group
+    let sorted: Vec<(usize, String, Vec<f64>)> = group
         .rows
         .iter()
         .map(|row| {
             let mut samples = group.samples(&row.terminal, records);
             samples.sort_by(f64::total_cmp);
-            (report.place(&row.terminal), row.terminal.as_str(), samples)
+            (report.place(&row.terminal), row.label(), samples)
         })
         .filter(|(_, _, samples)| !samples.is_empty())
         .collect();
     if sorted.is_empty() {
-        return bars(report, at, records);
+        return bars(report, at, records, None);
     }
     let unit = &group.unit;
     let heading = group.heading();
@@ -464,7 +508,7 @@ fn distribution(report: &Report, at: usize, records: &[Record]) -> Option<Drawn>
             description,
             "{} {}, median {}, 95th percentile {}, 99th {}, the slowest {}",
             if index == 0 { "" } else { ";" },
-            row.terminal,
+            row.label(),
             digits.format(summary.median),
             digits.format(summary.p95),
             digits.format(summary.p99),
@@ -581,20 +625,20 @@ fn distribution(report: &Report, at: usize, records: &[Record]) -> Option<Drawn>
 /// the display's rate.
 fn intervals(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
     let group = &report.groups[at];
-    let series_of: Vec<(usize, &str, Vec<f64>)> = group
+    let series_of: Vec<(String, String, Vec<f64>)> = group
         .rows
         .iter()
         .map(|row| {
             (
-                report.place(&row.terminal),
-                row.terminal.as_str(),
+                svg::class_of(report.place(&row.terminal), &row.terminal),
+                row.label(),
                 group.samples(&row.terminal, records),
             )
         })
         .filter(|(_, _, samples)| samples.len() > 1)
         .collect();
     if series_of.is_empty() {
-        return bars(report, at, records);
+        return bars(report, at, records, None);
     }
     let unit = &group.unit;
     let heading = format!("{} in time", group.heading());
@@ -646,8 +690,7 @@ fn intervals(report: &Report, at: usize, records: &[Record]) -> Option<Drawn> {
     const PANEL: f64 = 90.0;
     const GAP: f64 = 34.0;
     let mut top = chart.top() + 26.0;
-    for (place, terminal, samples) in &series_of {
-        let class = series(*place);
+    for (class, terminal, samples) in &series_of {
         let y_of = |value: f64| top + PANEL - value.max(0.0) / y_last * PANEL;
         chart.push(&format!(
             r#"<line class="{class}-line" x1="{PLOT_LEFT:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke-width="2" stroke-linecap="round"/>"#,
@@ -742,19 +785,26 @@ fn pair_of(report: &Report, at: usize) -> Option<usize> {
 fn gpu(report: &Report, at: usize) -> Option<Drawn> {
     let own = &report.groups[at];
     let server = &report.groups[pair_of(report, at)?];
-    let rows: Vec<(usize, &str, f64, f64)> = own
-        .rows
-        .iter()
+    // Each terminal's own share of its color, but of a darker gray than
+    // WindowServer's where the style focuses on another, in the style's
+    // order of its own.
+    let rows: Vec<(String, String, f64, f64, bool)> = ordered(own)
+        .into_iter()
         .filter_map(|row| {
             let other = server
                 .rows
                 .iter()
                 .find(|other| other.terminal == row.terminal)?;
+            let class = match svg::class_of(report.place(&row.terminal), &row.terminal) {
+                class if class == "context" => "plain".to_owned(),
+                class => class,
+            };
             Some((
-                report.place(&row.terminal),
-                row.terminal.as_str(),
+                class,
+                row.label(),
                 row.summary.median.max(0.0),
                 other.summary.median.max(0.0),
+                svg::is_focus(&row.terminal),
             ))
         })
         .collect();
@@ -763,20 +813,22 @@ fn gpu(report: &Report, at: usize) -> Option<Drawn> {
     }
     let unit = &own.unit;
     let qualifier = own.qualifier();
+    let title =
+        svg::title_of(&own.tool, &own.metric).unwrap_or_else(|| "The GPU's time".to_owned());
     let heading = if qualifier.is_empty() {
-        "The GPU's time".to_owned()
+        title
     } else {
-        format!("The GPU's time, {qualifier}")
+        format!("{title}, {qualifier}")
     };
     let digits = Digits::of(
         &[],
         &rows
             .iter()
-            .map(|(_, _, own, server)| own + server)
+            .map(|(_, _, own, server, _)| own + server)
             .collect::<Vec<f64>>(),
     );
     let mut description = format!("{heading}, in {unit}, the median of each:");
-    for (index, (_, terminal, mine, theirs)) in rows.iter().enumerate() {
+    for (index, (_, terminal, mine, theirs, _)) in rows.iter().enumerate() {
         let _ = write!(
             description,
             "{} {terminal}, its own {}, WindowServer's {}",
@@ -790,10 +842,12 @@ fn gpu(report: &Report, at: usize) -> Option<Drawn> {
     let mut chart = Chart::new(
         &id,
         &heading,
-        &format!(
-            "{} · each terminal's own GPU time, in its color, then WindowServer's, which composes its windows, in gray; medians, in {unit}",
-            own.tool
-        ),
+        &svg::subtitle_of(&own.tool, &own.metric).unwrap_or_else(|| {
+            format!(
+                "{} · each terminal's own GPU time, in its color, then WindowServer's, which composes its windows, in gray; medians, in {unit}",
+                own.tool
+            )
+        }),
         &description,
     );
     let legend_y = chart.top() + 2.0;
@@ -815,37 +869,42 @@ fn gpu(report: &Report, at: usize) -> Option<Drawn> {
     let bottom = top + BAND * rows.len() as f64 - 6.0;
     let highest = rows
         .iter()
-        .map(|(_, _, mine, theirs)| mine + theirs)
+        .map(|(_, _, mine, theirs, _)| mine + theirs)
         .fold(0.0, f64::max);
     let ticks = ticks(highest, 5);
     let last = *ticks.last().unwrap_or(&1.0);
-    let span = svg::width() - LEFT - RIGHT;
-    let scale = |value: f64| LEFT + value / last * span;
-    vertical_axis(&mut chart, &ticks, &scale, (top, bottom), LEFT, "");
-    for (index, (place, terminal, mine, theirs)) in rows.iter().enumerate() {
-        let class = series(*place);
+    let left = left_of(rows.iter().map(|(_, label, ..)| label.clone()));
+    let span = svg::width() - left - RIGHT;
+    let scale = |value: f64| left + value / last * span;
+    vertical_axis(&mut chart, &ticks, &scale, (top, bottom), left, "");
+    for (index, (class, terminal, mine, theirs, focus)) in rows.iter().enumerate() {
         let y = top + index as f64 * BAND + (BAND - BAR) / 2.0 - 6.0;
         let middle = y + BAR / 2.0;
+        let (ink, weight) = if *focus {
+            ("primary", r#" font-weight="600""#)
+        } else {
+            ("secondary", "")
+        };
         chart.push(&format!(
-            r#"<text class="secondary" x="{:.1}" y="{:.1}" font-size="12" text-anchor="end">{}</text>"#,
-            LEFT - 10.0,
+            r#"<text class="{ink}" x="{:.1}" y="{:.1}" font-size="12"{weight} text-anchor="end">{}</text>"#,
+            left - 10.0,
             middle + 4.0,
             escape(terminal)
         ));
         let own_end = scale(*mine);
         chart.push(&format!(
-            r#"<rect class="{class}" x="{LEFT:.1}" y="{y:.1}" width="{:.1}" height="{BAR}"/>"#,
-            (own_end - LEFT).max(1.0)
+            r#"<rect class="{class}" x="{left:.1}" y="{y:.1}" width="{:.1}" height="{BAR}"/>"#,
+            (own_end - left).max(1.0)
         ));
         // A gap of the surface between the two.
-        let start = own_end.max(LEFT + 1.0) + 2.0;
+        let start = own_end.max(left + 1.0) + 2.0;
         let length = (scale(mine + theirs) - start).max(1.0);
         chart.push(&format!(
             r#"<path class="context" d="{}"/>"#,
             bar_path(start, y, length, BAR)
         ));
         chart.push(&format!(
-            r#"<text class="primary tick" x="{:.1}" y="{:.1}" font-size="12" font-weight="600">{}<tspan class="secondary" font-weight="400"> + {}</tspan></text>"#,
+            r#"<text class="primary tick" x="{:.1}" y="{:.1}" font-size="12" font-weight="600">{}<tspan class="secondary" font-weight="400">&#160;+ {}</tspan></text>"#,
             start + length + 8.0,
             middle + 4.0,
             digits.format(*mine),
@@ -1157,6 +1216,7 @@ mod tests {
                 ("ab.svg", "ab", &[0, 1, 2, 3, 4, 5, 6][..]),
                 ("startup-ready-ms.svg", "bars", &[0][..]),
                 ("latency-latency-ms.svg", "distribution", &[1][..]),
+                ("latency-latency-ms-bars.svg", "bars", &[1][..]),
                 ("frames-frame-gap-ms-time.svg", "intervals", &[2][..]),
                 ("gpu-terminal-gpu-ms-per-s-stacked.svg", "gpu", &[3, 4][..]),
                 ("gpu-window-server-gpu-ms-per-s.svg", "bars", &[5][..]),
@@ -1181,7 +1241,7 @@ mod tests {
         assert!(bars.contains("ready_ms &lt;&amp;&gt;"));
         assert!(bars.contains("budget ≤ 11 ms held"));
         assert!(drawn[0].svg.contains("budget ≤ +5 % held"));
-        assert!(drawn[3].svg.contains("a refresh, 16.7 ms"));
+        assert!(drawn[4].svg.contains("a refresh, 16.7 ms"));
         // Each terminal of its color, in the session's order.
         assert!(bars.contains(r#"<path class="t0""#) && bars.contains(r#"<path class="t1""#));
     }
@@ -1197,5 +1257,48 @@ mod tests {
         }))
         .unwrap();
         assert!(all(&report, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_style_labels_the_terminals_focuses_on_one_orders_the_bars_and_titles_them() {
+        let style: ttybench::style::Style = ttybench::config::parse(
+            std::path::Path::new("style.toml"),
+            r##"
+            [charts]
+            focus = "new"
+            order = "value"
+            terminals.old = { label = "Old One" }
+            terminals.new = { label = "New One" }
+            titles = { "startup.ready_ms" = "Until ready" }
+            subtitles = { "startup.ready_ms" = "less is better" }
+            "##,
+        )
+        .unwrap();
+        let terminals = ["old".to_owned(), "new".to_owned()];
+        svg::set_look(svg::look_of(&style, &terminals).unwrap());
+        let mut ready = group("startup", "ready_ms", &json!({}));
+        ready["better"] = json!("lower");
+        let report: Report = serde_json::from_value(json!({
+            "session": "s",
+            "terminals": [{"name": "old"}, {"name": "new"}],
+            "groups": [ready],
+        }))
+        .unwrap();
+        let drawn = all(&report, &[]);
+        svg::set_look(svg::Look::default());
+        let bars = &drawn[0].svg;
+        assert!(well_formed(bars), "{bars}");
+        assert_eq!(drawn[0].title, "Until ready");
+        assert!(bars.contains(">less is better<"), "{bars}");
+        // The labels in place of the names, the lowest median first, the
+        // focus's label bold and its bar of its color, the other's gray.
+        let new = bars.find(">New One<").unwrap();
+        let old = bars.find(">Old One<").unwrap();
+        assert!(new < old);
+        assert!(bars.contains(r#"font-size="12" font-weight="600" text-anchor="end">New One<"#));
+        assert!(bars.contains(r#"<path class="t1""#) && bars.contains(r#"<path class="context""#));
+        assert!(!bars.contains(r#"<path class="t0""#));
+        // The 95th percentile's text after a space that no renderer drops.
+        assert!(bars.contains("&#160;· p95"));
     }
 }

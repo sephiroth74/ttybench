@@ -327,6 +327,11 @@ font = "Iosevka, monospace"  # as CSS writes a font's family
 light = { surface = "#ffffff", grid = "#e5e5e5" }   # the paints of each appearance
 dark = { surface = "#000000" }
 terminals.ghostty = { light = "#7c3aed", dark = "#a78bfa" }   # a terminal's own color
+terminals.iterm2 = { label = "iTerm2" }   # a terminal's label in place of its name
+focus = "ghostty"            # the terminal that the charts are about
+order = "value"              # session or value: the best median first; session by default
+titles = { "startup.window_ms" = "Startup to the window" }   # a metric's charts' title
+subtitles = { "startup.window_ms" = "less is better" }       # and subtitle
 
 [report]
 columns = ["median", "interval", "samples"]   # median, interval, p95, mean, range, samples, cycles
@@ -338,6 +343,10 @@ units = { "memory.footprint_mib" = "MB" }     # a metric's unit as the tables wr
 ```
 
 - **The charts' paints**, by their names: `surface`, `primary`, `secondary`, `muted`, `grid`, `base`, `budget`, `context`, `context-line`, `ring`, `halo`, `better`, `better-line`, `worse`, `worse-line`, `plain` and `plain-line`, each a color of `#rrggbb`. A terminal's own color takes the place of the series' color of its place, in a session's charts; the history's keep the series'.
+- **A terminal's label**, as `iTerm2`, takes the place of its name in the terminals' file in every chart, the history's too; the report's tables keep the names.
+- **The focus** draws its terminal in its color and its label bold, and the others in `context`'s gray, where each mark sits beside its terminal's label: the bars and the frames' panels; the GPU's chart draws the others' own share in `plain`'s darker gray, as WindowServer's share is `context`'s. The latency's distribution, whose lines are told apart by their colors, keeps each terminal's color.
+- **The order** `value` sorts each chart of bars, and the GPU's of each terminal's own time, by its median, the lowest first of a metric better lower, the highest of one better higher, and leaves the session's order of a metric of neither.
+- **A title and a subtitle** of `tool.metric` take the place of the tool's title and of the subtitle that tells the tool and the marks, in every chart of that metric; the title keeps the conditions that tell its groups apart after it, as `, text plain`. Each of 200 characters at most, a label of 40, of no control character.
 - **The A/B's statistic** of a metric: the median by default, but the mean of `idle`'s wakeups, as events so rare that both medians are 0 tell nothing of their rates. Budgets keep their own `stat`.
 - **`metrics` and `kinds`** leave the other charts out; the A/B's chart shows every metric, of its kind.
 

@@ -15,14 +15,34 @@ font = "system-ui, -apple-system, sans-serif"
 # The paints of each appearance, of #rrggbb.
 light = { surface = "#ffffff", grid = "#e6e6e6" }
 dark = { surface = "#111111", grid = "#2a2a2a" }
+# The terminal that the charts are about: its color and a bold label, the
+# others gray, where each mark sits beside its terminal's label (the bars,
+# the frames' panels, the GPU's); the distribution keeps their colors.
+focus = "ghostty"
+# The bars' order: "session", the session's order of its terminals, or
+# "value", the best median first, of the metric's better side.
+order = "value"
+# A metric's charts' title in place of its tool's, and their subtitle in
+# place of the built-in one, which tells the tool and the marks.
+titles = { "startup.window_ms" = "Startup to the window" }
+subtitles = { "startup.window_ms" = "From the launch to its window, the median of 8 launches; less is better" }
+# The conditions whose values alone keep a metric's groups apart in the
+# report, which its charts draw as one, as a terminal whose window holds
+# another grid: its row tells them after its label, as `Warp (119 × 37)`.
+merge = ["cols", "rows"]
 
-# A terminal's own color, in place of the series' color of its place.
+# A terminal's own color, in place of the series' color of its place, and
+# its label in place of its name in the terminals' file.
 [charts.terminals.ghostty]
 light = "#7c3aed"
 dark = "#a78bfa"
+label = "Ghostty"
 
 [charts.terminals.kitty]
 light = "#0f766e"
+
+[charts.terminals.iterm2]
+label = "iTerm2"
 
 [report]
 # A metric's table's columns, in their order: median, interval, p95, mean,

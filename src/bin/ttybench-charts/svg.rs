@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use ttybench::style::Style;
+use ttybench::style::{Order, Style};
 
 /// A chart's width, in points, of the built-in style.
 const WIDTH: f64 = 680.0;
@@ -27,6 +27,15 @@ pub struct Look {
     /// The series' colors in place of the built-in ones, by their places,
     /// light and dark, of the terminals that the style colors.
     series: BTreeMap<usize, (String, String)>,
+    /// The terminals' labels in place of their names, by their names.
+    labels: BTreeMap<String, String>,
+    /// The terminal that the charts are about, by its name.
+    focus: Option<String>,
+    /// The order of the terminals in a chart of bars.
+    order: Order,
+    /// The metrics' charts' titles and subtitles, by `tool.metric`.
+    titles: BTreeMap<String, String>,
+    subtitles: BTreeMap<String, String>,
 }
 
 thread_local! {
@@ -55,10 +64,16 @@ pub fn look_of(style: &Style, terminals: &[String]) -> Result<Look, String> {
         .enumerate()
         .filter(|(place, _)| *place < SERIES.len())
         .filter_map(|(place, name)| {
-            let color = charts.terminals.get(name)?;
-            let dark = color.dark.clone().unwrap_or_else(|| color.light.clone());
-            Some((place, (color.light.clone(), dark)))
+            let look = charts.terminals.get(name)?;
+            let light = look.light.clone()?;
+            let dark = look.dark.clone().unwrap_or_else(|| light.clone());
+            Some((place, (light, dark)))
         })
+        .collect();
+    let labels = charts
+        .terminals
+        .iter()
+        .filter_map(|(name, look)| Some((name.clone(), look.label.clone()?)))
         .collect();
     Ok(Look {
         width: charts.width,
@@ -66,6 +81,11 @@ pub fn look_of(style: &Style, terminals: &[String]) -> Result<Look, String> {
         light: charts.light.clone(),
         dark: charts.dark.clone(),
         series,
+        labels,
+        focus: charts.focus.clone(),
+        order: charts.order,
+        titles: charts.titles.clone(),
+        subtitles: charts.subtitles.clone(),
     })
 }
 
@@ -130,6 +150,44 @@ pub fn series(index: usize) -> String {
     } else {
         "context".to_owned()
     }
+}
+
+/// The class of the terminal `name` at `index` of the session's, as
+/// [`series`] tells, but gray where the style focuses on another.
+pub fn class_of(index: usize, name: &str) -> String {
+    if LOOK.with_borrow(|look| look.focus.as_ref().is_some_and(|focus| focus != name)) {
+        "context".to_owned()
+    } else {
+        series(index)
+    }
+}
+
+/// Whether the style focuses on the terminal `name`.
+pub fn is_focus(name: &str) -> bool {
+    LOOK.with_borrow(|look| look.focus.as_deref() == Some(name))
+}
+
+/// The label of the terminal `name`: the style's, else its name.
+pub fn label(name: &str) -> String {
+    LOOK.with_borrow(|look| look.labels.get(name).cloned())
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// The order of the terminals in a chart of bars.
+pub fn order() -> Order {
+    LOOK.with_borrow(|look| look.order)
+}
+
+/// The style's title of the charts of the metric `metric` of `tool`, if
+/// one.
+pub fn title_of(tool: &str, metric: &str) -> Option<String> {
+    LOOK.with_borrow(|look| look.titles.get(&format!("{tool}.{metric}")).cloned())
+}
+
+/// The style's subtitle of the charts of the metric `metric` of `tool`, if
+/// one.
+pub fn subtitle_of(tool: &str, metric: &str) -> Option<String> {
+    LOOK.with_borrow(|look| look.subtitles.get(&format!("{tool}.{metric}")).cloned())
 }
 
 /// The rules of each class under `scope`, of the dark appearance or not.

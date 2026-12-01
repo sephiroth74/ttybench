@@ -2,6 +2,16 @@
 
 Every change that you can notice, newest first, of the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.2] - 2026-12-01
+
+### Added
+
+- A style's terminals' labels, `terminals.<name>.label`, as `iTerm2`, in place of their names in every chart; `focus`, the terminal that the charts are about, in its color and of a bold label, the others gray; `order = "value"`, each chart of bars sorted by its median, the best first; and each metric's charts' `titles` and `subtitles`.
+
+### Fixed
+
+- The space before a bar's 95th percentile and before the GPU's WindowServer share, which some renderers dropped, as `30.3· p95 30.5`.
+
 ## [0.3.1] - 2026-11-30
 
 ### Added
@@ -49,6 +59,7 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 - `report`: each metric's tables of medians and bootstrap intervals, the A/B of two copies of a terminal, and budgets.
 - `charts`: SVG charts of each metric, the latency's distribution, the frames in time, the GPU and the A/B, a static page of the report and its charts, and the history of a terminal along its versions.
 
+[0.3.2]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.2
 [0.3.1]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.1
 [0.3.0]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.0
 [0.2.0]: https://github.com/sephiroth74/ttybench/releases/tag/v0.2.0

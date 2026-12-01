@@ -135,7 +135,7 @@ fn chart(
     labels: &[String],
 ) -> Drawn {
     let id = svg::slug(&["history", terminal, tool]);
-    let title = format!("{terminal}: {tool} along its versions");
+    let title = format!("{}: {tool} along its versions", svg::label(terminal));
     let mut description = format!(
         "{title}, of {} sessions, {}:",
         sessions.len(),

@@ -99,6 +99,8 @@ fn run() -> Result<(), String> {
         .value("style")
         .map(|path| PathBuf::from(config::expand_home(path)));
     let style = Style::of_session(&folder, given.as_deref())?;
+    // The groups that the style's conditions alone keep apart, as one.
+    let report = model::merged(report, &style.charts.merge);
     let terminals: Vec<String> = report
         .terminals
         .iter()

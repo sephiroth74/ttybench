@@ -1,6 +1,8 @@
 //! A session's style of its report and its charts, `style.toml`: which
 //! charts it draws and of which metrics, their width, font and colors, of
-//! each appearance and of each terminal; the report's tables' columns,
+//! each appearance and of each terminal, each terminal's label, the
+//! terminal that they are about, their bars' order, and each metric's
+//! chart's title and subtitle; the report's tables' columns,
 //! their titles and the metrics' units; and each metric's statistic of the
 //! A/B. Every key is optional, the built-in style its defaults; a
 //! session's file names one, which the coordinator copies into the
@@ -38,6 +40,12 @@ const MEAN_METRICS: [&str; 2] = [
 
 /// The least and the greatest width of a chart, in points.
 const WIDTHS: (f64, f64) = (320.0, 2000.0);
+
+/// The longest label of a terminal, in characters.
+const LONGEST_LABEL: usize = 40;
+
+/// The longest title or subtitle of a chart, in characters.
+const LONGEST_TITLE: usize = 200;
 
 /// A style, as its file writes it.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -79,21 +87,61 @@ pub struct Charts {
     /// The dark appearance's.
     #[serde(default)]
     pub dark: BTreeMap<String, String>,
-    /// Each terminal's own color, by its name, in place of the series'
-    /// color of its place.
+    /// Each terminal's own look, by its name: its color in place of the
+    /// series' color of its place, its label in place of its name.
     #[serde(default)]
-    pub terminals: BTreeMap<String, TerminalColor>,
+    pub terminals: BTreeMap<String, TerminalLook>,
+    /// The terminal that the charts are about, by its name: drawn in its
+    /// color and its label bold, the others in gray; each of its color of
+    /// none.
+    #[serde(default)]
+    pub focus: Option<String>,
+    /// The order of the terminals in a chart of bars.
+    #[serde(default)]
+    pub order: Order,
+    /// A metric's charts' title in place of its tool's, by `tool.metric`.
+    #[serde(default)]
+    pub titles: BTreeMap<String, String>,
+    /// A metric's charts' subtitle in place of the built-in one, which
+    /// tells the tool and the marks, by `tool.metric`.
+    #[serde(default)]
+    pub subtitles: BTreeMap<String, String>,
+    /// The conditions, by their names, as `cols`, whose values alone keep
+    /// a metric's groups apart in the report and that its charts draw as
+    /// one: each row of other values than the most terminals' tells them
+    /// after its label.
+    #[serde(default)]
+    pub merge: Vec<String>,
 }
 
-/// A terminal's color in each appearance.
+/// A terminal's look in the charts.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TerminalColor {
-    /// In the light appearance.
-    pub light: String,
+pub struct TerminalLook {
+    /// Its color in the light appearance; the series' color of its place
+    /// of none.
+    #[serde(default)]
+    pub light: Option<String>,
     /// In the dark appearance; the light one's of none.
     #[serde(default)]
     pub dark: Option<String>,
+    /// Its label, as `iTerm2`, in place of its name in the terminals'
+    /// file.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// The order of the terminals in a chart of bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Order {
+    /// The session's order of its terminals.
+    #[default]
+    Session,
+    /// The best median first, of the metric's better side: the lowest of
+    /// a metric better lower, the highest of one better higher; the
+    /// session's order of a metric of neither.
+    Value,
 }
 
 /// The report's style.
@@ -134,7 +182,9 @@ impl Style {
 
     /// Why the style is wrong, if it is: a kind or a column of no name of
     /// theirs or twice, a metric not `tool.metric`, a width out of its
-    /// range, a color not `#rrggbb`.
+    /// range, a color not `#rrggbb`, a terminal's dark color of no light
+    /// one, a label, a title or a subtitle empty, too long or of a control
+    /// character.
     pub fn check(&self) -> Result<(), String> {
         if let Some(kinds) = &self.charts.kinds {
             names(kinds, &KINDS, "charts.kinds")?;
@@ -162,7 +212,19 @@ impl Style {
                     .keys()
                     .map(|metric| ("report.units", metric)),
             )
-            .chain(self.ab.keys().map(|metric| ("ab", metric)));
+            .chain(self.ab.keys().map(|metric| ("ab", metric)))
+            .chain(
+                self.charts
+                    .titles
+                    .keys()
+                    .map(|metric| ("charts.titles", metric)),
+            )
+            .chain(
+                self.charts
+                    .subtitles
+                    .keys()
+                    .map(|metric| ("charts.subtitles", metric)),
+            );
         for (key, metric) in metrics {
             if !is_metric(metric) {
                 return Err(format!("{key}: `{metric}` is not `tool.metric`"));
@@ -187,17 +249,56 @@ impl Style {
                     .iter()
                     .map(|(name, color)| (format!("charts.dark.{name}"), color)),
             )
-            .chain(self.charts.terminals.iter().flat_map(|(name, colors)| {
-                std::iter::once((format!("charts.terminals.{name}.light"), &colors.light)).chain(
-                    colors
-                        .dark
-                        .iter()
-                        .map(move |dark| (format!("charts.terminals.{name}.dark"), dark)),
-                )
+            .chain(self.charts.terminals.iter().flat_map(|(name, look)| {
+                look.light
+                    .iter()
+                    .map(move |light| (format!("charts.terminals.{name}.light"), light))
+                    .chain(
+                        look.dark
+                            .iter()
+                            .map(move |dark| (format!("charts.terminals.{name}.dark"), dark)),
+                    )
             }));
         for (key, color) in colors {
             if !is_color(color) {
                 return Err(format!("{key}: `{color}` is not a color of `#rrggbb`"));
+            }
+        }
+        for (name, look) in &self.charts.terminals {
+            if look.dark.is_some() && look.light.is_none() {
+                return Err(format!(
+                    "charts.terminals.{name}.dark: a dark color takes a light one too"
+                ));
+            }
+            if let Some(label) = &look.label {
+                words(
+                    label,
+                    LONGEST_LABEL,
+                    &format!("charts.terminals.{name}.label"),
+                )?;
+            }
+        }
+        for (key, texts) in [
+            ("charts.titles", &self.charts.titles),
+            ("charts.subtitles", &self.charts.subtitles),
+        ] {
+            for (metric, text) in texts {
+                words(text, LONGEST_TITLE, &format!("{key}.{metric}"))?;
+            }
+        }
+        if let Some(focus) = &self.charts.focus {
+            words(focus, LONGEST_LABEL, "charts.focus")?;
+        }
+        for (at, name) in self.charts.merge.iter().enumerate() {
+            let named = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+            if !named {
+                return Err(format!("charts.merge: `{name}` is no condition's name"));
+            }
+            if self.charts.merge[..at].contains(name) {
+                return Err(format!("charts.merge: `{name}` twice"));
             }
         }
         if let Some(font) = &self.charts.font
@@ -274,6 +375,21 @@ fn names(given: &[String], known: &[&str], key: &str) -> Result<(), String> {
         if given[..at].contains(name) {
             return Err(format!("{key}: `{name}` twice"));
         }
+    }
+    Ok(())
+}
+
+/// Why `text`, the value of `key`, is no text of a chart's, if it is not:
+/// empty, longer than `longest` characters, or of a control character.
+fn words(text: &str, longest: usize, key: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err(format!("{key}: empty"));
+    }
+    if text.chars().count() > longest {
+        return Err(format!("{key}: longer than {longest} characters"));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(format!("{key}: of a control character"));
     }
     Ok(())
 }
@@ -365,6 +481,39 @@ mod tests {
             style.charts.terminals["ghostty"].dark.as_deref(),
             Some("#a78bfa")
         );
+        assert_eq!(style.charts.order, Order::Session);
+        assert!(style.charts.focus.is_none());
+    }
+
+    #[test]
+    fn a_style_labels_its_terminals_focuses_on_one_and_orders_and_titles_its_bars() {
+        let style = style(
+            r##"
+            [charts]
+            focus = "lokyr"
+            order = "value"
+            terminals.iterm2 = { label = "iTerm2" }
+            terminals.lokyr = { light = "#2a78d6", label = "Lokyr" }
+            titles = { "memory.footprint_mib" = "Memory at rest" }
+            subtitles = { "memory.footprint_mib" = "less is better" }
+            "##,
+        )
+        .unwrap();
+        assert_eq!(style.charts.focus.as_deref(), Some("lokyr"));
+        assert_eq!(style.charts.order, Order::Value);
+        assert_eq!(
+            style.charts.terminals["iterm2"].label.as_deref(),
+            Some("iTerm2")
+        );
+        assert!(style.charts.terminals["iterm2"].light.is_none());
+        assert_eq!(
+            style.charts.titles["memory.footprint_mib"],
+            "Memory at rest"
+        );
+        assert_eq!(
+            style.charts.subtitles["memory.footprint_mib"],
+            "less is better"
+        );
     }
 
     #[test]
@@ -374,6 +523,16 @@ mod tests {
         assert!(example.charts.width.is_some() && example.charts.font.is_some());
         assert!(!example.charts.light.is_empty() && !example.charts.dark.is_empty());
         assert!(!example.charts.terminals.is_empty());
+        assert!(
+            example
+                .charts
+                .terminals
+                .values()
+                .any(|look| look.label.is_some())
+        );
+        assert!(example.charts.focus.is_some() && example.charts.order == Order::Value);
+        assert!(!example.charts.titles.is_empty() && !example.charts.subtitles.is_empty());
+        assert!(!example.charts.merge.is_empty());
         assert!(example.report.columns.is_some());
         assert!(!example.report.titles.is_empty() && !example.report.units.is_empty());
         assert!(!example.ab.is_empty());
@@ -398,12 +557,32 @@ mod tests {
                 "charts.terminals.kitty.light",
             ),
             ("[charts]\nfont = \"x; color: red\"", "charts.font"),
+            (
+                "[charts]\nterminals.kitty = { dark = \"#123456\" }",
+                "charts.terminals.kitty.dark",
+            ),
+            (
+                "[charts]\nterminals.kitty = { label = \" \" }",
+                "charts.terminals.kitty.label",
+            ),
+            (
+                "[charts]\ntitles = { \"memory.footprint_mib\" = \"a\\u0007b\" }",
+                "charts.titles.memory.footprint_mib",
+            ),
+            (
+                "[charts]\nsubtitles = { \"Memory\" = \"x\" }",
+                "charts.subtitles",
+            ),
+            ("[charts]\nfocus = \"\"", "charts.focus"),
+            ("[charts]\nmerge = [\"Cols\"]", "charts.merge"),
+            ("[charts]\nmerge = [\"cols\", \"cols\"]", "charts.merge"),
         ] {
             let error = style(text).unwrap_err();
             assert!(error.contains(key), "{text}: {error}");
         }
         // An unknown key, or an unknown statistic, is the file's own error.
         assert!(style("[charts]\nsize = 3").is_err());
+        assert!(style("[charts]\norder = \"name\"").is_err());
         assert!(style("[ab]\n\"idle.cpu_percent\" = \"mode\"").is_err());
     }
 }
