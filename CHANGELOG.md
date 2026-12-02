@@ -2,6 +2,12 @@
 
 Every change that you can notice, newest first, of the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org).
 
+## [0.3.3] - 2026-12-02
+
+### Fixed
+
+- `latency` waits for the terminal's window to be still, a second of no change, 10 seconds at most, before it looks for the typed line: a terminal that marks a program that has just printed, as a spinner in its title, widened the line's band to the titlebar, whose change of no key then failed the round.
+
 ## [0.3.2] - 2026-12-01
 
 ### Added
@@ -59,6 +65,7 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 - `report`: each metric's tables of medians and bootstrap intervals, the A/B of two copies of a terminal, and budgets.
 - `charts`: SVG charts of each metric, the latency's distribution, the frames in time, the GPU and the A/B, a static page of the report and its charts, and the history of a terminal along its versions.
 
+[0.3.3]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.3
 [0.3.2]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.2
 [0.3.1]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.1
 [0.3.0]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.0

@@ -62,6 +62,16 @@ const LINE: usize = 40;
 const FINDING: usize = 6;
 const FINDING_SPACING: Duration = Duration::from_millis(300);
 
+/// How long the window shows no change before its typed line is looked
+/// for: a terminal may mark a program that has just printed, as a spinner
+/// in its title, whose change beside each key's would widen the line's
+/// band.
+const STILL: Duration = Duration::from_secs(1);
+
+/// How long the window is waited for to be still, at most, as one of a
+/// blinking cursor never is.
+const STILL_MOST: Duration = Duration::from_secs(10);
+
 /// How long the typed line is watched of no key, for a change of its own,
 /// as a blinking cursor's.
 const QUIET: Duration = Duration::from_secs(1);
@@ -341,6 +351,7 @@ fn measure(
     let capture = Capture::start(window.id, settings.source)?;
     let mut last = capture.next(Duration::from_secs(2));
     last = gather(&capture, last, Instant::now() + Duration::from_millis(200));
+    last = still(&capture, last);
     let line = find_line(name, &capture, to, &mut last)?;
     if let Some(flood) = &flood {
         flood.start(name, launched)?;
@@ -556,6 +567,33 @@ fn gather(capture: &Capture, mut last: Option<Frame>, until: Instant) -> Option<
     }
     while let Some(frame) = capture.try_next() {
         last = Some(frame);
+    }
+    last
+}
+
+/// The capture's frames taken until none changed the window for
+/// [`STILL`], or for [`STILL_MOST`] at most: the last frame.
+fn still(capture: &Capture, mut last: Option<Frame>) -> Option<Frame> {
+    let most = Instant::now() + STILL_MOST;
+    let mut since = Instant::now();
+    loop {
+        let now = Instant::now();
+        let until = (since + STILL).min(most);
+        let Some(left) = until
+            .checked_duration_since(now)
+            .filter(|left| !left.is_zero())
+        else {
+            break;
+        };
+        if let Some(frame) = capture.next(left) {
+            let changed = last
+                .as_ref()
+                .is_none_or(|before| frames::changed_box(before, &frame, None).is_some());
+            if changed {
+                since = Instant::now();
+            }
+            last = Some(frame);
+        }
     }
     last
 }
