@@ -21,6 +21,49 @@ pub const LOG: &str = "runs.jsonl";
 /// The folder of a session's runs, a folder of each in it.
 pub const RUNS: &str = "runs";
 
+/// The file of a session that the coordinator stopped before its last
+/// cycle, in its folder.
+pub const STOPPED: &str = "stopped.json";
+
+/// A session stopped before its last cycle, as its budgets were decided.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stopped {
+    /// The last cycle that ran.
+    pub cycle: u32,
+    /// The cycles of the session's file.
+    pub cycles: u32,
+    /// Why, as a sentence.
+    pub why: String,
+}
+
+impl Stopped {
+    /// The stop of the session in `folder`, if it stopped.
+    pub fn read(folder: &Path) -> io::Result<Option<Self>> {
+        let path = folder.join(STOPPED);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map(Some)
+                .map_err(|error| io::Error::other(format!("{}: {error}", path.display()))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Writes it into the session's `folder`.
+    pub fn write(&self, folder: &Path) -> io::Result<()> {
+        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)? + "\n";
+        std::fs::write(folder.join(STOPPED), text)
+    }
+
+    /// Takes the stop of the session in `folder` away, of none there.
+    pub fn remove(folder: &Path) -> io::Result<()> {
+        match std::fs::remove_file(folder.join(STOPPED)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A measure of a terminal: the tool that took it, the terminal and its
 /// version, the metric, its unit and its samples, and what it was taken
 /// of, as a workload or a scenario.

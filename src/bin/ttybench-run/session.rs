@@ -38,6 +38,12 @@ pub struct Session {
     /// How many times the runs go, each time of another order.
     #[serde(default = "default_cycles")]
     pub cycles: u32,
+    /// The cycles that run at least before the session stops of its
+    /// budgets decided: after each cycle from it, the coordinator asks the
+    /// report whether every budget's interval lies wholly within its
+    /// limits or wholly past one, and stops there if so.
+    #[serde(default = "default_min_cycles")]
+    pub min_cycles: u32,
     /// The rounds of each run, given as `--rounds`, unless the run says.
     #[serde(default)]
     pub rounds: Option<u32>,
@@ -123,6 +129,10 @@ fn default_cycles() -> u32 {
     1
 }
 
+fn default_min_cycles() -> u32 {
+    2
+}
+
 fn default_timeout() -> f64 {
     1800.0
 }
@@ -145,6 +155,12 @@ impl Session {
         }
         if self.cycles == 0 {
             return Err("cycles is 1 at least".to_owned());
+        }
+        if self.min_cycles < 2 {
+            return Err(
+                "min-cycles is 2 at least, as one run of each terminal tells no interval"
+                    .to_owned(),
+            );
         }
         if !self.pause.is_finite() || self.pause < 0.0 {
             return Err(format!("pause is seconds, 0 or more, not {}", self.pause));
@@ -179,6 +195,13 @@ impl Session {
             }
         }
         budget::check(self.ab.as_ref(), &self.budgets, &self.terminals)
+    }
+
+    /// Whether the session may stop after `cycle`, of its budgets decided:
+    /// a cycle from its `min-cycles` and before its last, of a budget at
+    /// least.
+    pub fn may_stop_after(&self, cycle: u32) -> bool {
+        !self.budgets.is_empty() && cycle >= self.min_cycles && cycle < self.cycles
     }
 
     /// The terminals of `run`, in their order of the first cycle.

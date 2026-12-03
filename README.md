@@ -211,6 +211,7 @@ ttybench run session.toml
 | `folder` | The session's folder, from the session file's folder; `{date}` is the date and time it starts | `sessions/{date}` |
 | `pause` | The seconds before each run | 5 |
 | `cycles` | How many times the runs go, each time in another order | 1 |
+| `min-cycles` | The cycles that run at least before a session of budgets stops of them decided: see [Stop once the budgets are decided](#stop-once-the-budgets-are-decided) | 2 |
 | `rounds` | Each run's `--rounds`, unless the run says | the tool's |
 | `season` | How many times each terminal launches before the first run, not counted | 0 |
 | `timeout` | The seconds that a run may take before it is stopped | 1800 |
@@ -278,6 +279,15 @@ change-at-least = "-5%"      # B's median at most 5 % below A's
 - **`metric`** names the metric, as the tables' small line shows it; `tool` and `conditions` narrow the records that it judges, each condition of the value that the records' has; `terminal` narrows the terminals.
 - **`at-most` and `at-least`** limit each terminal's statistic. **`change-at-most` and `change-at-least`** limit its change from the A/B's A to its B, in the metric's unit, or in percent of A's, as `"5%"`: they need an `ab`.
 - `ttybench run` checks the budgets as it starts, so that a typo doesn't wait for the session's end.
+
+### Stop once the budgets are decided
+
+A session of budgets stops before its last cycle once more cycles would not change any budget's verdict. After each cycle from `min-cycles`, 2 by default, `ttybench run` asks `ttybench report <folder> --decided` whether each budget's 95 % interval, of the terminal's statistic or of its change from A to B, lies wholly within its limits or wholly past one. Once every budget's does, the session stops there; while one lies across its limit, the session runs on, to its `cycles` at most.
+
+- **The session's line** in the report and its page tells the cycles that ran of how many, and why it stopped; `stopped.json` in its folder keeps it.
+- **`--all-cycles`** runs every cycle whatever the budgets; `ttybench run --resume <folder> --all-cycles` runs the cycles that a stopped session left. `--resume` alone keeps the stop.
+- **A session of no budget**, or whose budgets judge none of its records, runs every cycle.
+- **Fewer cycles, wider intervals**: a session that stops at its second cycle tells a change less precisely than four would, though on the same side of every limit. Give a budget the limit that matters, rather than one at the noise's edge, which keeps every cycle running.
 
 ## See a session's charts
 

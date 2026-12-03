@@ -152,6 +152,23 @@ fn about(report: &Report) -> String {
             runs.skipped
         );
     }
+    if let Some(stopped) = &report.stopped {
+        let _ = write!(
+            line,
+            " It ran {} {} of {}: {}",
+            stopped.cycle,
+            if stopped.cycle == 1 {
+                "cycle"
+            } else {
+                "cycles"
+            },
+            stopped.cycles,
+            stopped.why
+        );
+        if !line.ends_with('.') {
+            line.push('.');
+        }
+    }
     line
 }
 
@@ -584,6 +601,7 @@ mod tests {
             }),
             budgets: &[],
             style: &style,
+            stopped: None,
         });
         let text = render(&report, &style);
         // The columns chosen, renamed, and the unit of the style.
@@ -664,11 +682,16 @@ mod tests {
             }),
             budgets: &budgets,
             style: &Style::default(),
+            stopped: Some(ttybench::results::Stopped {
+                cycle: 2,
+                cycles: 4,
+                why: "every budget was decided after its second cycle".to_owned(),
+            }),
         });
         let text = render(&report, &Style::default());
         for part in [
             "# ttybench session 2026-11-24-1200\n",
-            "on Mac16,8 (Apple M4 Pro), macOS 27.2, the main display at 60 Hz. 1 run: 0 done, 0 failed, 1 skipped.",
+            "on Mac16,8 (Apple M4 Pro), macOS 27.2, the main display at 60 Hz. 1 run: 0 done, 0 failed, 1 skipped. It ran 2 cycles of 4: every budget was decided after its second cycle.",
             "| old | 1.0 |\n| new | 1.0 |\n",
             "## Budgets\n\n2 held, 0 not held, 1 of nothing to judge.\n",
             "| startup · From the launch to running the payload, its median | new | 93.0 ms | ≤ 100 ms | ✔ held |",

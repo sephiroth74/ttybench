@@ -9,13 +9,17 @@
 //! ```text
 //! ttybench report <folder> [--a <terminal> --b <terminal>]
 //!                 [--out <file>|-] [--json <file>] [--style <file>]
+//! ttybench report <folder> --decided
 //! ```
 //!
 //! `--a` and `--b` compare two terminals in place of the session's `ab`.
 //! `--style` takes a style in place of the session's, its tables'
 //! columns, titles and units and each metric's statistic of the A/B.
 //! `--out -` writes the Markdown to the standard output, and the JSON only
-//! of `--json`.
+//! of `--json`. `--decided` writes no report: it tells, in JSON on the
+//! standard output, whether the session's budgets are decided, each
+//! judgement's interval wholly within its limits or wholly past one, which
+//! the coordinator asks after each cycle to stop a session early.
 
 mod analysis;
 mod markdown;
@@ -27,7 +31,7 @@ use std::process::ExitCode;
 use ttybench::budget::{self, Ab, Judged};
 use ttybench::cli::Args;
 use ttybench::config;
-use ttybench::results::{self, MACHINE, Machine, RECORDS};
+use ttybench::results::{self, MACHINE, Machine, RECORDS, Stopped};
 use ttybench::style::Style;
 
 /// The session's file, in its folder, as the coordinator copies it.
@@ -40,7 +44,7 @@ const MARKDOWN: &str = "report.md";
 const JSON: &str = "report.json";
 
 /// How the report runs.
-const USAGE: &str = "ttybench report <folder> [--a <terminal> --b <terminal>] [--out <file>|-] [--json <file>] [--style <file>]";
+const USAGE: &str = "ttybench report <folder> [--a <terminal> --b <terminal>] [--out <file>|-] [--json <file>] [--style <file>]\n       ttybench report <folder> --decided";
 
 fn main() -> ExitCode {
     match run() {
@@ -62,7 +66,7 @@ fn run() -> Result<(), String> {
         return Err(format!("which session's folder?\n{USAGE}"));
     }
     let folder = PathBuf::from(config::expand_home(&args.remove(0)));
-    let options = Args::parse(args, &["a", "b", "out", "json", "style"], &[])?;
+    let options = Args::parse(args, &["a", "b", "out", "json", "style"], &["decided"])?;
     let given = options
         .value("style")
         .map(|path| PathBuf::from(config::expand_home(path)));
@@ -104,6 +108,7 @@ fn run() -> Result<(), String> {
             || folder.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         );
+    let stopped = Stopped::read(&folder).map_err(|error| format!("the session's stop: {error}"))?;
     let report = analysis::report(&analysis::Input {
         session,
         machine,
@@ -113,7 +118,16 @@ fn run() -> Result<(), String> {
         ab: judged.ab.clone(),
         budgets: &judged.budgets,
         style: &style,
+        stopped,
     });
+    if options.flag("decided") {
+        let decision = analysis::decision(&report);
+        println!(
+            "{}",
+            serde_json::to_string(&decision).map_err(|error| error.to_string())?
+        );
+        return Ok(());
+    }
     let text = markdown::render(&report, &style);
     let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())? + "\n";
     let out = options.value("out");

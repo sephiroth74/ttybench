@@ -6,6 +6,7 @@ terminals = ["ghostty", "kitty", "lokyr"]
 folder = "sessions/{date}"           # {date}: the date and the time that it starts
 pause = 5                            # seconds before each run
 cycles = 3                           # each of another order: a multiple of the terminals' number balances them
+# min-cycles = 2                    # of budgets, the cycles before the session may stop once they are decided
 season = 0                           # launches of each terminal before the first run, not counted
 # rounds = 5                         # each run's --rounds, unless it says
 # timeout = 1800                     # the seconds that a run may take before it is stopped

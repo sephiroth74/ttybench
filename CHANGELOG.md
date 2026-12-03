@@ -4,6 +4,10 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+
+- `ttybench run` stops a session of budgets once they are decided: after each cycle from `min-cycles`, 2 by default, it ends the session where every budget's 95 % interval lies wholly within its limits or wholly past one, which more cycles would not change; `--all-cycles` runs every cycle, and the report tells the cycles that ran and why the session stopped. `ttybench report <folder> --decided` tells it in JSON.
+
 ### Changed
 
 - `motion` records Instruments' Display instrument alone, where it recorded Animation Hitches of every process: a round takes some 30 seconds rather than three and a half minutes, its trace some ten megabytes a second rather than a gigabyte for three seconds, and the recording no longer holds the window server, which halved a drag's frames. The CPU of the terminal and of WindowServer is the kernel's count, 0.3 seconds after the motion starts and before it ends; `motion` asks for 1 GiB free, not 4.

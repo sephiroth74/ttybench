@@ -311,3 +311,121 @@ fn a_terminal_of_no_feature_of_a_run_is_skipped_of_no_launch() {
     assert!(!dir.join("out/runs/c1-r1-probe-a").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A tool that writes three samples of its terminal's base, `a` 100 and
+/// `b` 110, moved by its cycle, of its session's folder `c<cycle>-…`, so
+/// that each run differs from the last as a machine's runs do.
+const MEASURE: &str = r#"#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session) session="$2"; shift 2;;
+    --terminal) terminal="$2"; shift 2;;
+    *) shift;;
+  esac
+done
+cycle=$(basename "$session" | sed 's/^c\([0-9]*\)-.*/\1/')
+case "$terminal" in a) base=100;; *) base=110;; esac
+middle=$((base + cycle - 1))
+mkdir -p "$session"
+printf '{"tool":"measure","terminal":"%s","metric":"ready_ms","unit":"ms","samples":[%s,%s,%s]}\n' \
+  "$terminal" "$((middle - 1))" "$middle" "$((middle + 1))" >> "$session/records.jsonl"
+"#;
+
+/// A session of four cycles of `a` and `b` compared, of the budget
+/// `budget`.
+fn budgeted(name: &str, budget: &str) -> PathBuf {
+    let dir = place(name);
+    let path = dir.join("bin").join("ttybench-measure");
+    std::fs::write(&path, MEASURE).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The real report, which tells whether the budgets are decided.
+    let report = dir.join("bin").join("ttybench-report");
+    std::fs::remove_file(&report).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_ttybench-report"), &report).unwrap();
+    std::fs::write(
+        dir.join("session.toml"),
+        format!(
+            "terminals = [\"a\", \"b\"]\nterminals-file = \"terminals.toml\"\nfolder = \"out\"\npause = 0\ncycles = 4\nab = {{ a = \"a\", b = \"b\" }}\n\n[[run]]\ntool = \"measure\"\n\n[[budget]]\nmetric = \"ready_ms\"\n{budget}\n"
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn a_session_stops_once_its_budgets_are_decided() {
+    // B is some 10 % above A: within 50 %, decided at the second cycle.
+    let dir = budgeted("decided", "change-at-most = \"50%\"");
+    let out = dir.join("out");
+    let dry = coordinator(&dir, &["session.toml", "--dry-run"], None);
+    assert!(
+        String::from_utf8_lossy(&dry.stdout).contains("it stops after cycle 2 or a later one"),
+        "{}",
+        String::from_utf8_lossy(&dry.stdout)
+    );
+    let run = coordinator(&dir, &["session.toml"], None);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    assert_eq!(run.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("stopped after cycle 2 of 4"), "{stderr}");
+    assert!(
+        stdout.contains("4 runs, 0 failed, 0 skipped")
+            && stdout.contains("4 runs of later cycles not run"),
+        "{stdout}"
+    );
+    assert_eq!(lines(&out.join("runs.jsonl")).len(), 4);
+    let stopped: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("stopped.json")).unwrap()).unwrap();
+    assert_eq!(
+        (stopped["cycle"].as_u64(), stopped["cycles"].as_u64()),
+        (Some(2), Some(4))
+    );
+    let report = std::fs::read_to_string(out.join("report.md")).unwrap();
+    assert!(
+        report.contains("It ran 2 cycles of 4: every budget was decided, 1 interval wholly within its limits and 0 wholly past one."),
+        "{report}"
+    );
+    // Taken up, it stays stopped; of --all-cycles, it runs the rest.
+    let resumed = coordinator(&dir, &["--resume", "out"], None);
+    assert_eq!(resumed.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&resumed.stdout).contains("every run"));
+    assert_eq!(lines(&out.join("runs.jsonl")).len(), 4);
+    let all = coordinator(&dir, &["--resume", "out", "--all-cycles"], None);
+    assert_eq!(
+        all.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&all.stderr)
+    );
+    assert_eq!(lines(&out.join("runs.jsonl")).len(), 8);
+    assert!(!out.join("stopped.json").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_session_runs_on_while_a_budget_is_undecided_or_of_every_cycle() {
+    // Some 10 % against a limit of 10 %: the interval lies across it.
+    let dir = budgeted("undecided", "change-at-most = \"10%\"");
+    let out = dir.join("out");
+    let run = coordinator(&dir, &["session.toml"], None);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(lines(&out.join("runs.jsonl")).len(), 8);
+    assert!(!out.join("stopped.json").exists());
+    let report = std::fs::read_to_string(out.join("report.md")).unwrap();
+    assert!(!report.contains("It ran"), "{report}");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Decided at once, but every cycle asked for.
+    let dir = budgeted("all-cycles", "change-at-most = \"50%\"");
+    let run = coordinator(&dir, &["session.toml", "--all-cycles"], None);
+    assert_eq!(run.status.code(), Some(0));
+    assert_eq!(lines(&dir.join("out").join("runs.jsonl")).len(), 8);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

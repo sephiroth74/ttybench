@@ -5,13 +5,18 @@
 //! as a process of its own, in a folder of its own in the session's, whose
 //! records the coordinator gathers; a run that fails is told, and the
 //! session goes on; `--resume` takes up a session that was cut off, of the
-//! runs that did not end well. At its end, `ttybench report` writes the
-//! session's report into its folder, then `ttybench charts` its charts,
-//! unless `--no-report`.
+//! runs that did not end well. A session of budgets stops before its last
+//! cycle once they are decided: after each cycle from its `min-cycles`, 2
+//! by default, `ttybench report --decided` tells whether every budget's
+//! interval lies wholly within its limits or wholly past one, which more
+//! cycles would not change; `--all-cycles` runs every cycle. At its end,
+//! `ttybench report` writes the session's report into its folder, then
+//! `ttybench charts` its charts, unless `--no-report`.
 //!
 //! ```text
 //! ttybench run <session.toml> [--folder <folder>] [--dry-run] [--no-report]
-//! ttybench run --resume <folder> [--no-report]
+//!                             [--all-cycles]
+//! ttybench run --resume <folder> [--no-report] [--all-cycles]
 //! ```
 
 mod log;
@@ -31,7 +36,7 @@ use session::{Session, Step};
 use ttybench::cli::{self, Args};
 use ttybench::config::{self, Terminals, expand_home};
 use ttybench::payload::{self, Payload};
-use ttybench::results::{self, Load, RECORDS};
+use ttybench::results::{self, Load, RECORDS, Stopped};
 use ttybench::style::{self, Style};
 use ttybench::{floor, process, terminal, tools};
 
@@ -64,7 +69,7 @@ const DRAIN: Duration = Duration::from_secs(1);
 const STEP: Duration = Duration::from_millis(100);
 
 /// How the coordinator runs.
-const USAGE: &str = "ttybench run <session.toml> [--folder <folder>] [--dry-run] [--no-report]\n       ttybench run --resume <folder> [--no-report]";
+const USAGE: &str = "ttybench run <session.toml> [--folder <folder>] [--dry-run] [--no-report] [--all-cycles]\n       ttybench run --resume <folder> [--no-report] [--all-cycles]";
 
 fn main() -> ExitCode {
     match run() {
@@ -174,7 +179,12 @@ fn run() -> Result<bool, String> {
         .first()
         .is_some_and(|arg| !arg.starts_with("--"))
         .then(|| PathBuf::from(args.remove(0)));
-    let options = Args::parse(args, &["folder", "resume"], &["dry-run", "no-report"])?;
+    let options = Args::parse(
+        args,
+        &["folder", "resume"],
+        &["dry-run", "no-report", "all-cycles"],
+    )?;
+    let all_cycles = options.flag("all-cycles");
     let opened = match (file, options.value("resume")) {
         (Some(file), None) => Opened::new(&file, options.value("folder"))?,
         (None, Some(_)) if options.value("folder").is_some() => {
@@ -235,6 +245,12 @@ fn run() -> Result<bool, String> {
             );
         }
         println!("{} runs, into {}", steps.len(), folder.display());
+        if !all_cycles && session.may_stop_after(session.min_cycles) {
+            println!(
+                "it stops after cycle {} or a later one once its budgets are decided; --all-cycles runs every cycle",
+                session.min_cycles
+            );
+        }
         return Ok(true);
     }
     if !opened.resume {
@@ -258,9 +274,18 @@ fn run() -> Result<bool, String> {
     results::Session::open(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let entries = log::read(folder).map_err(|error| error.to_string())?;
     let done = log::done(&entries);
+    // A session stopped of its budgets decided keeps its stop, unless every
+    // cycle is asked for.
+    let stopped = if all_cycles {
+        Stopped::remove(folder).map_err(|error| format!("the session's stop: {error}"))?;
+        None
+    } else {
+        Stopped::read(folder).map_err(|error| format!("the session's stop: {error}"))?
+    };
     let pending: Vec<&Step> = steps
         .iter()
         .filter(|step| !done.contains(&step.id))
+        .filter(|step| stopped.as_ref().is_none_or(|stop| step.cycle <= stop.cycle))
         .collect();
     let report = |folder: &Path| {
         if !options.flag("no-report") {
@@ -312,7 +337,8 @@ fn run() -> Result<bool, String> {
     let terminals_file = folder.join(TERMINALS);
     let pause = Duration::from_secs_f64(session.pause);
     let timeout = Duration::from_secs_f64(session.timeout);
-    let (mut failed, mut skipped) = (0, 0);
+    let (mut failed, mut skipped, mut ran) = (0, 0, 0);
+    let mut stop = None;
     for (at, step) in pending.iter().enumerate() {
         eprintln!(
             "\nttybench-run: [{}/{}] cycle {}/{}: {} of {}, {} of its order",
@@ -362,13 +388,42 @@ fn run() -> Result<bool, String> {
         }
         log::append(folder, &entry).map_err(|error| format!("the session's log: {error}"))?;
         log::gather(folder).map_err(|error| format!("the session's records: {error}"))?;
+        ran += 1;
+        let ends_cycle = pending
+            .get(at + 1)
+            .is_none_or(|next| next.cycle != step.cycle);
+        if ends_cycle
+            && !all_cycles
+            && session.may_stop_after(step.cycle)
+            && let Some(why) = decided(folder, &dirs)
+        {
+            let stopped = Stopped {
+                cycle: step.cycle,
+                cycles: session.cycles,
+                why,
+            };
+            stopped
+                .write(folder)
+                .map_err(|error| format!("the session's stop: {error}"))?;
+            eprintln!(
+                "\nttybench-run: stopped after cycle {} of {}: {}; `ttybench run --resume {} --all-cycles` runs the rest",
+                stopped.cycle,
+                stopped.cycles,
+                stopped.why,
+                folder.display()
+            );
+            stop = Some(pending.len() - ran);
+            break;
+        }
     }
     let count = log::gather(folder).map_err(|error| format!("the session's records: {error}"))?;
     println!(
-        "{} runs, {failed} failed, {skipped} skipped; {count} records in {}",
-        pending.len(),
+        "{ran} runs, {failed} failed, {skipped} skipped; {count} records in {}",
         folder.join(RECORDS).display()
     );
+    if let Some(left) = stop {
+        println!("{left} runs of later cycles not run, as every budget was decided");
+    }
     if failed > 0 {
         println!(
             "`ttybench run --resume {}` runs the failed ones again",
@@ -377,6 +432,54 @@ fn run() -> Result<bool, String> {
     }
     report(folder);
     Ok(failed == 0)
+}
+
+/// Whether the budgets of the session in `folder` are decided, of
+/// `ttybench-report --decided` found in `dirs`: why, as a sentence, if
+/// they are; none if not, or if the report cannot tell, which runs the
+/// session on.
+fn decided(folder: &Path, dirs: &[PathBuf]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Weighed {
+        decided: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        decided: bool,
+        weighed: Vec<Weighed>,
+    }
+    let binary = tools::find("report", dirs)?;
+    let output = Command::new(&binary)
+        .arg(folder)
+        .arg("--decided")
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| eprintln!("ttybench-run: the budgets' look does not start: {error}"))
+        .ok()?;
+    if !output.status.success() {
+        eprintln!("ttybench-run: the budgets' look failed: {}", output.status);
+        return None;
+    }
+    let decision: Decision = serde_json::from_slice(&output.stdout)
+        .map_err(|error| eprintln!("ttybench-run: the budgets' look: {error}"))
+        .ok()?;
+    if !decision.decided {
+        return None;
+    }
+    let count = |what: &str| {
+        decision
+            .weighed
+            .iter()
+            .filter(|weighed| weighed.decided == what)
+            .count()
+    };
+    let (within, past) = (count("within"), count("past"));
+    Some(format!(
+        "every budget was decided, {within} {} wholly within {} limits and {past} wholly past one",
+        if within == 1 { "interval" } else { "intervals" },
+        if within == 1 { "its" } else { "their" },
+    ))
 }
 
 /// Writes the report of the session in `folder` of `ttybench-report`,

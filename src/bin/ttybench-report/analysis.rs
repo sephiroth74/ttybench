@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use ttybench::budget::{Ab, Budget};
-use ttybench::results::{self, Entry, Machine, Record, Status};
+use ttybench::budget::{Ab, Budget, Change};
+use ttybench::results::{self, Entry, Machine, Record, Status, Stopped};
 use ttybench::stats::{self, Stat, Summary};
 use ttybench::style::Style;
 
@@ -32,6 +32,8 @@ pub struct Input<'a> {
     /// Its style: the metrics' units and each metric's statistic of the
     /// A/B.
     pub style: &'a Style,
+    /// Its stop before its last cycle, if the coordinator stopped it.
+    pub stopped: Option<Stopped>,
 }
 
 /// A session's report.
@@ -46,6 +48,9 @@ pub struct Report {
     pub span: Option<(u64, u64)>,
     /// How its runs ended, of the coordinator's log.
     pub runs: Option<Runs>,
+    /// Its stop before its last cycle, if the coordinator stopped it as
+    /// its budgets were decided.
+    pub stopped: Option<Stopped>,
     /// Its terminals, each of its version.
     pub terminals: Vec<Terminal>,
     /// Its A/B, if one.
@@ -278,6 +283,7 @@ pub fn report(input: &Input<'_>) -> Report {
             failed: count(&last, Status::Failed),
             skipped: count(&last, Status::Skipped),
         }),
+        stopped: input.stopped.clone(),
         terminals,
         ab: input.ab.clone(),
         groups,
@@ -647,6 +653,182 @@ fn judge(place: usize, budget: &Budget, groups: &[Group], ab: Option<&Ab>) -> Ve
     judgements
 }
 
+/// Where an interval lies of a budget's limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Decided {
+    /// Wholly within every limit: the budget holds, whatever more runs
+    /// tell.
+    Within,
+    /// Wholly past a limit: the budget breaks, whatever more runs tell.
+    Past,
+    /// Across a limit, or of too few runs to tell: more runs may decide.
+    Undecided,
+}
+
+/// A limit of an interval: its most or its least.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bound {
+    /// The most.
+    Most(f64),
+    /// The least.
+    Least(f64),
+}
+
+/// Where `interval` lies of `bounds`, each of the interval in its own
+/// unit: past one of them, within all of them, or across one.
+pub fn decided_of(bounds: &[((f64, f64), Bound)]) -> Decided {
+    let mut within = true;
+    for &((low, high), bound) in bounds {
+        let (past, inside) = match bound {
+            Bound::Most(most) => (low > most, high <= most),
+            Bound::Least(least) => (high < least, low >= least),
+        };
+        if past {
+            return Decided::Past;
+        }
+        within &= inside;
+    }
+    if within {
+        Decided::Within
+    } else {
+        Decided::Undecided
+    }
+}
+
+/// A budget's judgement weighed of its interval.
+#[derive(Clone, Debug, Serialize)]
+pub struct Weighed {
+    /// The budget's place in the session's file, from 1.
+    pub budget: usize,
+    /// Its metric.
+    pub metric: String,
+    /// The terminal, or none of the A/B's change.
+    pub terminal: Option<String>,
+    /// The interval of the statistic, or of its change, in the metric's
+    /// unit, if the runs tell one.
+    pub interval: Option<(f64, f64)>,
+    /// Where it lies.
+    pub decided: Decided,
+}
+
+/// Whether a session's budgets are decided: each judgement of its
+/// records weighed of its interval.
+#[derive(Clone, Debug, Serialize)]
+pub struct Decision {
+    /// Whether every judgement lies wholly within its limits or wholly
+    /// past one, of one judgement at least: more runs would tell no other
+    /// verdict.
+    pub decided: bool,
+    /// Each judgement weighed.
+    pub weighed: Vec<Weighed>,
+}
+
+/// Whether the budgets of `report`, of its A/B, are decided by the
+/// intervals of its runs: each judgement of a group, of a terminal's
+/// statistic or of the A/B's change, of two runs of each side at least,
+/// its interval wholly within its limits or wholly past one. A budget of
+/// no record of the session judges nothing, and holds nothing back; a
+/// session of no judgement is not decided, so that it runs every cycle.
+pub fn decision(report: &Report) -> Decision {
+    let mut weighed = Vec::new();
+    for (at, budget) in report.budgets.iter().enumerate() {
+        for group in &report.groups {
+            if !budget.judges(&group.tool, &group.metric, &group.conditions) {
+                continue;
+            }
+            if budget.limits() {
+                for row in &group.rows {
+                    if !budget.judges_terminal(&row.terminal) {
+                        continue;
+                    }
+                    let interval = (row.runs >= LEAST_RUNS)
+                        .then(|| stats::clustered_interval(&row.clusters, budget.stat))
+                        .flatten();
+                    let bounds: Vec<((f64, f64), Bound)> = interval
+                        .map(|interval| {
+                            budget
+                                .at_most
+                                .map(|most| (interval, Bound::Most(most)))
+                                .into_iter()
+                                .chain(budget.at_least.map(|least| (interval, Bound::Least(least))))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    weighed.push(Weighed {
+                        budget: at + 1,
+                        metric: budget.metric.clone(),
+                        terminal: Some(row.terminal.clone()),
+                        interval,
+                        decided: if interval.is_some() {
+                            decided_of(&bounds)
+                        } else {
+                            Decided::Undecided
+                        },
+                    });
+                }
+            }
+            if budget.changes()
+                && let Some(ab) = &report.ab
+            {
+                let a = group.rows.iter().find(|row| row.terminal == ab.a);
+                let b = group.rows.iter().find(|row| row.terminal == ab.b);
+                let (interval, decided) = match (a, b) {
+                    (Some(a), Some(b)) if a.runs >= LEAST_RUNS && b.runs >= LEAST_RUNS => {
+                        let interval =
+                            stats::clustered_change_interval(&a.clusters, &b.clusters, budget.stat);
+                        let of_a = budget.stat.of(&a.summary);
+                        let decided = interval.map_or(Decided::Undecided, |interval| {
+                            change_decided(budget, interval, of_a)
+                        });
+                        (interval, decided)
+                    }
+                    _ => (None, Decided::Undecided),
+                };
+                weighed.push(Weighed {
+                    budget: at + 1,
+                    metric: budget.metric.clone(),
+                    terminal: None,
+                    interval,
+                    decided,
+                });
+            }
+        }
+    }
+    Decision {
+        decided: !weighed.is_empty()
+            && weighed
+                .iter()
+                .all(|weighed| weighed.decided != Decided::Undecided),
+        weighed,
+    }
+}
+
+/// Where the change's `interval`, in the metric's unit, lies of
+/// `budget`'s limits of the change, a share's of A's statistic `of_a`:
+/// undecided of a share of an A of 0.
+fn change_decided(budget: &Budget, interval: (f64, f64), of_a: f64) -> Decided {
+    let in_unit = |change: Change| match change {
+        Change::Units(_) => Some(interval),
+        Change::Percent(_) => (of_a != 0.0).then(|| {
+            let scale = 100.0 / of_a.abs();
+            (interval.0 * scale, interval.1 * scale)
+        }),
+    };
+    let mut bounds = Vec::new();
+    for (change, bound) in [
+        (budget.change_at_most, Bound::Most as fn(f64) -> Bound),
+        (budget.change_at_least, Bound::Least),
+    ] {
+        let Some(change) = change else { continue };
+        let Some(interval) = in_unit(change) else {
+            return Decided::Undecided;
+        };
+        bounds.push((interval, bound(change.value())));
+    }
+    decided_of(&bounds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,11 +897,151 @@ mod tests {
             ab,
             budgets,
             style: &STYLE,
+            stopped: None,
         }
     }
 
     /// The built-in style, of the tests.
     static STYLE: std::sync::LazyLock<Style> = std::sync::LazyLock::new(Style::default);
+
+    #[test]
+    fn an_interval_is_decided_wholly_within_or_wholly_past_its_limits() {
+        let most = |interval| decided_of(&[(interval, Bound::Most(10.0))]);
+        assert_eq!(most((8.0, 9.5)), Decided::Within);
+        assert_eq!(most((8.0, 10.0)), Decided::Within);
+        assert_eq!(most((10.5, 12.0)), Decided::Past);
+        assert_eq!(most((9.0, 11.0)), Decided::Undecided);
+        let least = |interval| decided_of(&[(interval, Bound::Least(5.0))]);
+        assert_eq!(least((5.0, 7.0)), Decided::Within);
+        assert_eq!(least((3.0, 4.9)), Decided::Past);
+        assert_eq!(least((4.0, 6.0)), Decided::Undecided);
+        // Past one limit decides, whatever the other.
+        let both =
+            |interval| decided_of(&[(interval, Bound::Least(5.0)), (interval, Bound::Most(10.0))]);
+        assert_eq!(both((6.0, 9.0)), Decided::Within);
+        assert_eq!(both((11.0, 12.0)), Decided::Past);
+        assert_eq!(both((4.0, 9.0)), Decided::Undecided);
+        assert_eq!(decided_of(&[]), Decided::Within);
+    }
+
+    /// Two runs of each terminal, the samples of each run about `centre`
+    /// of `spread`, of a cycle each.
+    fn runs(tool: &str, terminal: &str, metric: &str, centre: f64, spread: f64) -> [Record; 2] {
+        let of = |cycle, shift: f64| {
+            let samples: Vec<f64> = (0..9)
+                .map(|at| centre + shift + spread * (f64::from(at) - 4.0) / 4.0)
+                .collect();
+            record(tool, terminal, metric, &samples, cycle)
+        };
+        [of(1, -spread / 8.0), of(2, spread / 8.0)]
+    }
+
+    fn decided(records: &[Record], budgets: &[Budget]) -> Decision {
+        let ab = Ab {
+            a: "old".to_owned(),
+            b: "new".to_owned(),
+        };
+        let terminals = ["old".to_owned(), "new".to_owned()];
+        decision(&report(&input(records, &[], &terminals, Some(ab), budgets)))
+    }
+
+    #[test]
+    fn a_limits_budget_is_decided_of_each_terminals_interval() {
+        let records: Vec<Record> = runs("startup", "old", "ready_ms", 100.0, 2.0)
+            .into_iter()
+            .chain(runs("startup", "new", "ready_ms", 200.0, 2.0))
+            .collect();
+        let within = budget("[budget]\nmetric = \"ready_ms\"\nat-most = 300\n");
+        let past = budget("[budget]\nmetric = \"ready_ms\"\nat-least = 250\n");
+        let across = budget("[budget]\nmetric = \"ready_ms\"\nat-most = 100\n");
+        let decision = decided(&records, std::slice::from_ref(&within));
+        assert!(decision.decided, "{decision:?}");
+        assert!(
+            decision
+                .weighed
+                .iter()
+                .all(|weighed| weighed.decided == Decided::Within)
+        );
+        let decision = decided(&records, std::slice::from_ref(&past));
+        assert!(decision.decided, "{decision:?}");
+        assert!(
+            decision
+                .weighed
+                .iter()
+                .all(|weighed| weighed.decided == Decided::Past)
+        );
+        // Old's median lies at 100, its interval across it: undecided,
+        // though new's is past it.
+        let decision = decided(&records, &[within, across]);
+        assert!(!decision.decided, "{decision:?}");
+        assert_eq!(
+            decision
+                .weighed
+                .iter()
+                .map(|weighed| (weighed.budget, weighed.terminal.as_deref(), weighed.decided))
+                .collect::<Vec<_>>(),
+            [
+                (1, Some("old"), Decided::Within),
+                (1, Some("new"), Decided::Within),
+                (2, Some("old"), Decided::Undecided),
+                (2, Some("new"), Decided::Past),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_changes_budget_is_decided_of_the_changes_interval() {
+        // B 10 % above A, of a narrow noise.
+        let records: Vec<Record> = runs("startup", "old", "ready_ms", 100.0, 1.0)
+            .into_iter()
+            .chain(runs("startup", "new", "ready_ms", 110.0, 1.0))
+            .collect();
+        let decide = |text: &str| decided(&records, &[budget(text)]);
+        for (text, verdict) in [
+            ("change-at-most = \"20%\"", Decided::Within),
+            ("change-at-most = \"5%\"", Decided::Past),
+            ("change-at-most = \"10%\"", Decided::Undecided),
+            ("change-at-most = 15", Decided::Within),
+            ("change-at-most = 2", Decided::Past),
+            ("change-at-least = \"-5%\"", Decided::Within),
+            ("change-at-least = 20", Decided::Past),
+            ("change-at-least = 10", Decided::Undecided),
+        ] {
+            let decision = decide(&format!("[budget]\nmetric = \"ready_ms\"\n{text}\n"));
+            assert_eq!(decision.weighed.len(), 1, "{text}");
+            assert_eq!(decision.weighed[0].decided, verdict, "{text}");
+            assert_eq!(decision.decided, verdict != Decided::Undecided, "{text}");
+        }
+    }
+
+    #[test]
+    fn one_run_a_side_or_no_budget_of_its_records_decides_nothing() {
+        let records = [
+            record("startup", "old", "ready_ms", &[100.0, 101.0], 1),
+            record("startup", "new", "ready_ms", &[200.0, 201.0], 1),
+        ];
+        let decision = decided(
+            &records,
+            &[budget(
+                "[budget]\nmetric = \"ready_ms\"\nat-most = 1000\nchange-at-most = \"500%\"\n",
+            )],
+        );
+        assert!(!decision.decided);
+        assert!(
+            decision
+                .weighed
+                .iter()
+                .all(|weighed| weighed.decided == Decided::Undecided && weighed.interval.is_none())
+        );
+        // A budget of a metric that the session never measured weighs
+        // nothing, and a session of no judgement runs on.
+        let decision = decided(
+            &records,
+            &[budget("[budget]\nmetric = \"memory_mib\"\nat-most = 1\n")],
+        );
+        assert!(decision.weighed.is_empty());
+        assert!(!decision.decided);
+    }
 
     #[test]
     fn records_of_the_same_conditions_alone_go_together() {
