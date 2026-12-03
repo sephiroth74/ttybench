@@ -174,6 +174,46 @@ pub fn used_between(before: &[(libc::pid_t, Usage)], after: &[(libc::pid_t, Usag
     sum
 }
 
+/// The CPU time, of the user and the system, in nanoseconds, of every
+/// process whose executable's name is `name`, as `WindowServer`, of
+/// `ps`, which reads it of another user's processes too, root's among
+/// them, of a hundredth of a second: none of no such process.
+pub fn cpu_ns_of_named(name: &str) -> io::Result<u64> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-A", "-c", "-o", "time=,comm="])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!("ps: {}", output.status)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (time, command) = line.trim().split_once(char::is_whitespace)?;
+            (command.trim() == name).then(|| ps_time_ns(time))?
+        })
+        .sum())
+}
+
+/// The nanoseconds of a CPU time as `ps -o time` writes it, as
+/// `1212:28.75` (minutes and seconds) or `1-02:03:04.50` (days, hours,
+/// minutes and seconds).
+fn ps_time_ns(text: &str) -> Option<u64> {
+    let (days, rest) = match text.split_once('-') {
+        Some((days, rest)) => (days.parse::<u64>().ok()?, rest),
+        None => (0, text),
+    };
+    let mut parts = rest.rsplit(':');
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    let mut whole = days * 86_400;
+    for (part, unit) in parts.zip([60, 3600]) {
+        whole += part.parse::<u64>().ok()? * unit;
+    }
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    Some(whole * 1_000_000_000 + (seconds * 1e9).round() as u64)
+}
+
 /// The parent of the process `pid`.
 pub fn parent(pid: libc::pid_t) -> io::Result<libc::pid_t> {
     let info = bsdinfo(pid)?;
@@ -347,6 +387,25 @@ mod tests {
 
     fn own_pid() -> libc::pid_t {
         libc::pid_t::try_from(std::process::id()).expect("PIDs fit in a pid_t")
+    }
+
+    #[test]
+    fn a_cpu_time_of_ps_reads_as_nanoseconds() {
+        assert_eq!(ps_time_ns("0:00.01"), Some(10_000_000));
+        assert_eq!(ps_time_ns("1212:28.75"), Some(72_748_750_000_000));
+        assert_eq!(ps_time_ns("02:03:04.50"), Some(7_384_500_000_000));
+        assert_eq!(ps_time_ns("1-00:00:01.00"), Some(86_401_000_000_000));
+        assert_eq!(ps_time_ns("soon"), None);
+    }
+
+    #[test]
+    fn the_window_servers_cpu_time_reads_of_ps() {
+        // Of no window server, as a container's, nothing to read.
+        if !Path::new("/System/Library/PrivateFrameworks/SkyLight.framework").exists() {
+            return;
+        }
+        let time = cpu_ns_of_named("WindowServer").unwrap();
+        assert!(time > 0, "{time}");
     }
 
     #[test]

@@ -2,6 +2,12 @@
 
 Every change that you can notice, newest first, of the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+
+- `motion` records Instruments' Display instrument alone, where it recorded Animation Hitches of every process: a round takes some 30 seconds rather than three and a half minutes, its trace some ten megabytes a second rather than a gigabyte for three seconds, and the recording no longer holds the window server, which halved a drag's frames. The CPU of the terminal and of WindowServer is the kernel's count, 0.3 seconds after the motion starts and before it ends; `motion` asks for 1 GiB free, not 4.
+
 ## [0.3.3] - 2026-12-02
 
 ### Fixed

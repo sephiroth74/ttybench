@@ -538,12 +538,12 @@ ttybench motion --terminal ghostty --kind drag --seconds 10
 ttybench motion --terminal ghostty --kind resize
 ```
 
-Each round launches the terminal running `ttybench-payload` at rest, records Instruments' Animation Hitches of every process with `xctrace`, while the mouse drags the window by its titlebar or resizes it by its bottom-right corner along a sine of `--amplitude` points, 200 by default, and of 2 seconds, `--rate` events a second, 120 by default, as a hand moves back and forth; then reads the trace, over the motion less its first and its last 0.3 seconds, and removes it.
+Each round launches the terminal running `ttybench-payload` at rest, records Instruments' Display instrument alone with `xctrace`, while the mouse drags the window by its titlebar or resizes it by its bottom-right corner along a sine of `--amplitude` points, 200 by default, and of 2 seconds, `--rate` events a second, 120 by default, as a hand moves back and forth; then reads the trace, over the motion less its first and its last 0.3 seconds, and removes it. A round takes some 30 seconds.
 
 - **The frames a second** that the display showed, of its surfaces' swaps, and **the frames missed**, of the gaps between two swaps longer than a refresh and a half.
 - **The compositor's delay** of each frame, in milliseconds, as the window server tells it.
-- **The CPU** of the terminal's processes and of WindowServer, in percent of a core.
-- **The trace** of every process takes much room: ttybench asks for 4 GiB free, and removes it once read, unless `--keep`.
+- **The CPU** of the terminal's processes and of WindowServer, in percent of a core, as the kernel counts it, 0.3 seconds after the motion starts and 0.3 seconds before it ends; WindowServer's of `ps`, which reads root's processes.
+- **The trace** holds the display's record alone, of no process's samples, some ten megabytes a second: ttybench asks for 1 GiB free, and removes it once read, unless `--keep`. A trace of every process, as Animation Hitches records, took a gigabyte for three seconds and a minute and a half to save, and held the window server meanwhile, so that a drag showed half its frames.
 - **Leave the mouse and the trackpad alone**: the motion goes through the window server.
 
 Lokyr's window dragged 10 seconds at 60 Hz, measured with ttybench and with the scripts that measured its releases before, of the same build and config:
@@ -568,7 +568,7 @@ The frames missed vary from a run to the next, from none to ten, for both.
 - **Shortcuts of the US layout**: `beside` sends a shortcut's character with its key, which an app that reads the key's place on another layout may not take; give it a click.
 - **A frame's time on the CPU is a mean**: `scroll`'s `frame_cpu_ms` is the processes' CPU time over a scroll divided by its frames, of every thread, not each frame's own time, which only a terminal itself could tell, nor of a print, whose frames' time would be mostly its reading of output.
 - **A first frame is the display's record's**: `startup --first-frame` takes it of the frames that Instruments' trace names as the terminal's, a terminal whose frames it names not having none; a window's capture can't take it, as ScreenCaptureKit starts once the window is there and gives its first frame some 130 ms later.
-- **Traces take room**: `frames` and `motion` ask for 2 and 4 GiB free, `startup --first-frame` 1 GiB, and remove each trace once read.
+- **Traces take room**: `frames` asks for 2 GiB free, `motion` and `startup --first-frame` 1 GiB, and each removes its trace once read.
 - **Figures compare within a session**: a history of sessions tells a trend, within a few percent.
 
 ## License

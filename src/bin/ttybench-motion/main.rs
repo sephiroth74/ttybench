@@ -1,12 +1,12 @@
 //! `ttybench-motion`: how smoothly a terminal's window moves. Each round
 //! launches the terminal running the payload at rest, records Instruments'
-//! Animation Hitches of every process, of `xctrace`, Xcode's, while the
-//! mouse drags the window by its titlebar or resizes it by its bottom-right
-//! corner, along a sine as a hand moves back and forth; then reads of the
-//! trace the frames that the display showed a second, those that it
-//! missed, the compositor's delay of each, and the CPU of the terminal and
-//! of WindowServer, over the motion less its first and its last 0.3 s; and
-//! removes the trace.
+//! Display instrument alone, of `xctrace`, Xcode's, while the mouse drags
+//! the window by its titlebar or resizes it by its bottom-right corner,
+//! along a sine as a hand moves back and forth; then reads of the trace the
+//! frames that the display showed a second, those that it missed and the
+//! compositor's delay of each, and of the kernel the CPU of the terminal
+//! and of WindowServer, over the motion less its first and its last 0.3 s;
+//! and removes the trace.
 //!
 //! ```text
 //! ttybench-motion --terminal <name> [--terminals <file>] [--feature <name>]
@@ -17,8 +17,11 @@
 //!
 //! The mouse's events go through the window server, of the Accessibility
 //! permission of the app that runs the tool: leave the mouse and the
-//! trackpad alone meanwhile. A trace of every process takes much room:
-//! the tool asks for 4 GiB free, and removes the trace once read, unless
+//! trackpad alone meanwhile. The display's instrument alone records no
+//! process's samples, so that a trace takes some ten megabytes a second
+//! and saves within seconds, where Animation Hitches of every process took
+//! a gigabyte for three seconds and held the window server meanwhile: the
+//! tool asks for 1 GiB free, and removes the trace once read, unless
 //! `--keep` keeps it.
 
 use std::collections::BTreeMap;
@@ -31,6 +34,7 @@ use ttybench::cli::{self, Args};
 use ttybench::config::Terminal;
 use ttybench::keys::{self, Button};
 use ttybench::payload::{self, Payload};
+use ttybench::process::{self, Usage};
 use ttybench::results::{self, Machine, Record, Session};
 use ttybench::xctrace::{self, Recording, Table, Target};
 use ttybench::{stats, terminal};
@@ -48,17 +52,40 @@ const QUIT: Duration = Duration::from_secs(5);
 /// How long the window rests once it shows, before the measure.
 const SETTLE: Duration = Duration::from_secs(2);
 
-/// The free bytes that a recording of every process asks for, at least.
-const FREE: u64 = 4 << 30;
+/// The free bytes that a recording asks for, at least.
+const FREE: u64 = 1 << 30;
 
-/// The template recorded.
-const TEMPLATE: &str = "Animation Hitches";
+/// The instrument recorded: the display's surfaces' swaps and the
+/// compositor's delay of each, of the whole system.
+const INSTRUMENT: &str = "Display";
+
+/// The window server's executable's name.
+const WINDOW_SERVER: &str = "WindowServer";
 
 /// The period of the sine, as a hand moves back and forth, in seconds.
 const PERIOD: f64 = 2.0;
 
 /// The motion's start and end left out, as the window starts and stops.
 const TRIM: u64 = 300_000_000;
+
+/// The CPU that the terminal's processes and WindowServer took over a
+/// span of the motion, and the span, in nanoseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cpu {
+    terminal_ns: u64,
+    window_server_ns: u64,
+    span_ns: u64,
+}
+
+impl Cpu {
+    /// `used` nanoseconds of the span in percent of a core.
+    fn percent(self, used: u64) -> f64 {
+        if self.span_ns == 0 {
+            return f64::NAN;
+        }
+        used as f64 / self.span_ns as f64 * 100.0
+    }
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -269,26 +296,26 @@ fn round(
     let (launched, _) = terminal::launch_ready(name, terminal, &payload, home, TIMEOUT)?;
     let path = folder.join(format!("ttybench-motion-{}.trace", std::process::id()));
     let recorded = record(name, &launched, settings, &path);
-    let tree = launched.tree();
     launched
         .quit(QUIT)
         .map_err(|error| format!("{name} does not quit: {error}"))?;
-    let (trace, start, end) = recorded?;
-    let figures = figures(trace.path(), &tree, start, end);
+    let (trace, start, end, cpu) = recorded?;
+    let figures = figures(trace.path(), cpu, start, end);
     if settings.keep {
         eprintln!("the trace kept: {}", trace.keep().display());
     }
     figures
 }
 
-/// The window moved while recorded into `path`: the trace, and the
-/// motion's span by the wall clock.
+/// The window moved while recorded into `path`: the trace, the motion's
+/// span by the wall clock, and the CPU taken over it less its first and
+/// its last 0.3 s.
 fn record(
     name: &str,
     launched: &terminal::Launched,
     settings: Settings,
     path: &std::path::Path,
-) -> Result<(xctrace::Trace, SystemTime, SystemTime), String> {
+) -> Result<(xctrace::Trace, SystemTime, SystemTime, Cpu), String> {
     launched
         .wait_window(TIMEOUT)
         .ok_or_else(|| format!("{name} showed no window"))?;
@@ -303,8 +330,9 @@ fn record(
         Kind::Resize => (frame.x + frame.width - 2.0, frame.y + frame.height - 2.0),
     };
     launched.front_at(x, y, FRONT)?;
+    let tree = launched.tree();
     let limit = Duration::from_secs_f64(settings.seconds + 3.0);
-    let recording = Recording::start(TEMPLATE, Target::All, limit, path)?;
+    let recording = Recording::start_instruments(&[INSTRUMENT], Target::All, limit, path)?;
     thread::sleep(Duration::from_millis(500));
     keys::point(x, y);
     thread::sleep(Duration::from_millis(100));
@@ -314,6 +342,17 @@ fn record(
     let steps = (settings.seconds * settings.rate) as usize;
     let tick = Duration::from_secs_f64(1.0 / settings.rate);
     let origin = Instant::now();
+    let trim = Duration::from_nanos(TRIM);
+    let motion = Duration::from_secs_f64(settings.seconds);
+    // The CPU looked at on a thread of its own, at the span's two ends, so
+    // that `ps` never holds the mouse's events back.
+    let sampler = thread::spawn(move || {
+        sleep_until(origin + trim);
+        let before = cpu_now(&tree);
+        sleep_until(origin + motion.saturating_sub(trim));
+        let after = cpu_now(&tree);
+        cpu_between(&before?, &after?)
+    });
     let mut at = (x, y);
     for step in 1..=steps {
         let offset = offset(settings, step);
@@ -329,8 +368,55 @@ fn record(
     }
     keys::button(Button::Up, at.0, at.1);
     let end = SystemTime::now();
+    let cpu = sampler
+        .join()
+        .map_err(|_| "the CPU's look failed".to_owned())??;
     let trace = recording.finish()?;
-    Ok((trace, start, end))
+    Ok((trace, start, end, cpu))
+}
+
+/// Sleeps until `due`, of no sleep where it has passed.
+fn sleep_until(due: Instant) {
+    if let Some(wait) = due.checked_duration_since(Instant::now()) {
+        thread::sleep(wait);
+    }
+}
+
+/// What the processes of `tree` and WindowServer have taken of the CPU
+/// since they started, and when it was looked at.
+struct CpuNow {
+    tree: Vec<(libc::pid_t, Usage)>,
+    window_server_ns: u64,
+    at: Instant,
+}
+
+/// The CPU of the processes of `tree` and of WindowServer now.
+fn cpu_now(tree: &[libc::pid_t]) -> Result<CpuNow, String> {
+    let at = Instant::now();
+    let tree = process::usages(tree);
+    let window_server_ns = process::cpu_ns_of_named(WINDOW_SERVER)
+        .map_err(|error| format!("WindowServer's CPU, of ps: {error}"))?;
+    Ok(CpuNow {
+        tree,
+        window_server_ns,
+        at,
+    })
+}
+
+/// The CPU taken between two looks.
+fn cpu_between(before: &CpuNow, after: &CpuNow) -> Result<Cpu, String> {
+    let span = after.at.saturating_duration_since(before.at);
+    let span_ns = u64::try_from(span.as_nanos()).unwrap_or(u64::MAX);
+    if span_ns == 0 {
+        return Err("the motion was too short to measure".into());
+    }
+    Ok(Cpu {
+        terminal_ns: process::used_between(&before.tree, &after.tree).cpu_ns,
+        window_server_ns: after
+            .window_server_ns
+            .saturating_sub(before.window_server_ns),
+        span_ns,
+    })
 }
 
 /// The sine's offset at the `step`-th event, in points.
@@ -339,12 +425,12 @@ fn offset(settings: Settings, step: usize) -> f64 {
     settings.amplitude * (std::f64::consts::TAU * time / PERIOD).sin()
 }
 
-/// The figures of the trace at `trace`, of the processes `tree`, over the
-/// motion from `start` to `end` by the wall clock less its first and its
-/// last 0.3 s.
+/// The figures of the trace at `trace` over the motion from `start` to
+/// `end` by the wall clock less its first and its last 0.3 s, and of the
+/// CPU `cpu` taken over that span.
 fn figures(
     trace: &std::path::Path,
-    tree: &[libc::pid_t],
+    cpu: Cpu,
     start: SystemTime,
     end: SystemTime,
 ) -> Result<Figures, String> {
@@ -370,19 +456,13 @@ fn figures(
         .iter()
         .map(|&gap| ((gap as f64 / period as f64).round() as u64).saturating_sub(1))
         .sum();
-    let usage = xctrace::table(trace, "ProcessCPUUsage").ok();
-    let cpu = |matches: &dyn Fn(&str, Option<libc::pid_t>) -> bool| {
-        usage
-            .as_ref()
-            .map_or(0.0, |usage| cpu_of(usage, span, matches) / seconds)
-    };
     Ok(Figures {
         frames_per_s: shown.len() as f64 / seconds,
         missed,
         refresh_ms: period as f64 / 1e6,
         delays_ms: delays,
-        terminal_cpu: cpu(&|_, pid| pid.is_some_and(|pid| tree.contains(&pid))),
-        window_server_cpu: cpu(&|name, _| name.starts_with("WindowServer (")),
+        terminal_cpu: cpu.percent(cpu.terminal_ns),
+        window_server_cpu: cpu.percent(cpu.window_server_ns),
     })
 }
 
@@ -415,45 +495,6 @@ fn swaps_of(swaps: &Table, span: (u64, u64)) -> Option<(Vec<u64>, Vec<f64>)> {
         .into_values()
         .max_by_key(|(shown, _)| shown.len())
         .filter(|(shown, _)| !shown.is_empty())
-}
-
-/// The CPU within `span` of the processes that `matches` takes, by their
-/// name and process, of the table of processes' CPU usage, whose usage is
-/// in percent of a core: in percent of a core times seconds.
-fn cpu_of(
-    usage: &Table,
-    span: (u64, u64),
-    matches: &dyn Fn(&str, Option<libc::pid_t>) -> bool,
-) -> f64 {
-    let (Some(start), Some(duration), Some(cpu), Some(process)) = (
-        usage.column("start"),
-        usage.column("duration"),
-        usage.column("cpu-usage"),
-        usage.column("process"),
-    ) else {
-        return 0.0;
-    };
-    usage
-        .rows
-        .iter()
-        .filter(|row| {
-            row[start]
-                .number()
-                .is_some_and(|at| at >= span.0 && at <= span.1)
-        })
-        .filter(|row| {
-            let name = row[process].fmt.as_deref().unwrap_or("");
-            matches(name, row[process].pid())
-        })
-        .map(|row| {
-            let share: f64 = row[cpu]
-                .text
-                .as_deref()
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(0.0);
-            share * row[duration].number().unwrap_or(0) as f64 / 1e9
-        })
-        .sum()
 }
 
 #[cfg(test)]
@@ -489,48 +530,15 @@ mod tests {
     }
 
     #[test]
-    fn the_cpu_of_a_process_sums_its_rows_within_the_span() {
-        let named = |fmt: &str| Cell {
-            text: None,
-            fmt: Some(fmt.into()),
+    fn the_cpu_is_in_percent_of_a_core_over_the_span() {
+        let cpu = Cpu {
+            terminal_ns: 250_000_000,
+            window_server_ns: 3_000_000_000,
+            span_ns: 10_000_000_000,
         };
-        let usage = Table {
-            columns: ["start", "duration", "cpu-usage", "process"]
-                .map(String::from)
-                .to_vec(),
-            rows: vec![
-                vec![
-                    cell("100"),
-                    cell("1000000000"),
-                    cell("0.5"),
-                    named("WindowServer (429)"),
-                ],
-                vec![
-                    cell("200"),
-                    cell("1000000000"),
-                    cell("0.25"),
-                    named("lokyr (77)"),
-                ],
-                vec![
-                    cell("300"),
-                    cell("1000000000"),
-                    cell("1.0"),
-                    named("lokyr (77)"),
-                ],
-                vec![
-                    cell("9000"),
-                    cell("1000000000"),
-                    cell("1.0"),
-                    named("lokyr (77)"),
-                ],
-            ],
-        };
-        let lokyr = cpu_of(&usage, (0, 1000), &|_, pid| pid == Some(77));
-        assert!((lokyr - 1.25).abs() < 1e-9, "{lokyr}");
-        let server = cpu_of(&usage, (0, 1000), &|name, _| {
-            name.starts_with("WindowServer (")
-        });
-        assert!((server - 0.5).abs() < 1e-9, "{server}");
+        assert!((cpu.percent(cpu.terminal_ns) - 2.5).abs() < 1e-9);
+        assert!((cpu.percent(cpu.window_server_ns) - 30.0).abs() < 1e-9);
+        assert!(Cpu::default().percent(1).is_nan());
     }
 
     #[test]

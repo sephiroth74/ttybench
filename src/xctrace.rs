@@ -80,9 +80,30 @@ impl Recording {
         limit: Duration,
         path: &Path,
     ) -> Result<Self, String> {
+        Self::spawn(&["--template", template], target, limit, path)
+    }
+
+    /// Starts recording the instruments `instruments` alone, as `Display`,
+    /// of no template, of `target`, for `limit`, into `path`: a trace much
+    /// smaller and quicker to save than a template's of every process.
+    pub fn start_instruments(
+        instruments: &[&str],
+        target: Target,
+        limit: Duration,
+        path: &Path,
+    ) -> Result<Self, String> {
+        let what: Vec<&str> = instruments
+            .iter()
+            .flat_map(|&instrument| ["--instrument", instrument])
+            .collect();
+        Self::spawn(&what, target, limit, path)
+    }
+
+    /// Starts `xctrace record` of `what`, its template or its instruments.
+    fn spawn(what: &[&str], target: Target, limit: Duration, path: &Path) -> Result<Self, String> {
         let _ = std::fs::remove_dir_all(path);
         let mut command = Command::new("/usr/bin/xcrun");
-        command.args(["xctrace", "record", "--template", template]);
+        command.args(["xctrace", "record"]).args(what);
         match target {
             Target::Process(pid) => command.arg("--attach").arg(pid.to_string()),
             Target::All => command.arg("--all-processes"),
