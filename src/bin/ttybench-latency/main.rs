@@ -39,7 +39,7 @@ use ttybench::awake::Awake;
 use ttybench::capture::{Capture, Source};
 use ttybench::cli::{self, Args};
 use ttybench::config::Terminal;
-use ttybench::frames::{self, Frame, Line, Watch};
+use ttybench::frames::{self, Frame, Line, Rect, Watch};
 use ttybench::keys::{self, To};
 use ttybench::payload::{self, Payload};
 use ttybench::results::{self, Machine, Record, Session};
@@ -359,12 +359,33 @@ fn measure(
     capture.band(Some(line.band));
     last = gather(&capture, last, Instant::now() + Duration::from_millis(200));
     let changes = changes(&capture, &mut last, &line, QUIET);
-    if changes > 0 {
+    if !changes.is_empty() {
+        let (width, height) = capture.size();
+        let band = line.band;
+        let boxes = changes
+            .iter()
+            .map(|(at, changed)| {
+                format!(
+                    "{} ms: {}×{} at {},{}",
+                    at.as_millis(),
+                    changed.width,
+                    changed.height,
+                    changed.x,
+                    changed.y
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
         return Err(format!(
-            "{name}'s typed line changed {changes} times in {} s of no key, as a blinking \
-             cursor's does, or a pane beside that reaches its row: turn its cursor's blinking \
-             off",
-            QUIET.as_secs()
+            "{name}'s typed line changed {} times in {} s of no key, as a blinking cursor's \
+             does, or a pane beside that reaches its row: turn its cursor's blinking off (the \
+             line's band {}×{} at {},{} of a window of {width}×{height} pixels; the changes {boxes})",
+            changes.len(),
+            QUIET.as_secs(),
+            band.width,
+            band.height,
+            band.x,
+            band.y,
         ));
     }
     let mut random = Random::new(ttybench::clock::now_ns());
@@ -632,18 +653,25 @@ fn find_line(
 }
 
 /// The frames within `duration` whose `line` changed from the frame
-/// before, as of no key.
-fn changes(capture: &Capture, last: &mut Option<Frame>, line: &Line, duration: Duration) -> usize {
-    let until = Instant::now() + duration;
-    let mut changes = 0;
+/// before, as of no key: each one's time from the start and the box of
+/// its change.
+fn changes(
+    capture: &Capture,
+    last: &mut Option<Frame>,
+    line: &Line,
+    duration: Duration,
+) -> Vec<(Duration, Rect)> {
+    let start = Instant::now();
+    let until = start + duration;
+    let mut changes = Vec::new();
     while let Some(left) = until.checked_duration_since(Instant::now()) {
         let Some(frame) = capture.next(left) else {
             break;
         };
         if let Some(before) = last.as_ref()
-            && frames::changed_box(before, &frame, Some(line.band)).is_some()
+            && let Some(changed) = frames::changed_box(before, &frame, Some(line.band))
         {
-            changes += 1;
+            changes.push((start.elapsed(), changed));
         }
         *last = Some(frame);
     }

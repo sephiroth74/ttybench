@@ -173,6 +173,12 @@ pub struct Line {
     pub pitch: f64,
 }
 
+/// The window's outer pixels, of its edge and its rounded corners, which
+/// the window server draws and changes of its own, as the window's state
+/// or its title changes: a line's band keeps off them, but where the line's
+/// first cell starts within them.
+const RIM: f64 = 4.0;
+
 /// The median of `values`, none of none.
 fn median(values: &mut [f64]) -> Option<f64> {
     if values.is_empty() {
@@ -224,10 +230,12 @@ pub fn line_of(boxes: &[Rect], keys: usize, width: usize, height: usize) -> Resu
     )
     .unwrap_or(0.0);
     let margin = ((bottom - top) / 4.0).ceil();
-    let left = (first - pitch).max(0.0).floor() as usize;
-    let right = ((first + (keys as f64 + 2.0) * pitch).ceil() as usize).min(width);
-    let up = (top - margin).max(0.0) as usize;
-    let down = ((bottom + margin) as usize).min(height);
+    let rim = RIM as usize;
+    let left = (first - pitch).max(RIM.min(first)).max(0.0).floor() as usize;
+    let right =
+        ((first + (keys as f64 + 2.0) * pitch).ceil() as usize).min(width.saturating_sub(rim));
+    let up = (top - margin).max(RIM.min(top)).max(0.0) as usize;
+    let down = ((bottom + margin) as usize).min(height.saturating_sub(rim));
     if right <= left || down <= up {
         return Err("the typed line lies outside the window".into());
     }
@@ -449,6 +457,35 @@ mod tests {
         let line = line_of(&boxes, 40, 800, 400).unwrap();
         assert_eq!((line.first, line.pitch), (24.0, 17.0));
         assert_eq!(line.band.y, 171);
+    }
+
+    #[test]
+    fn a_line_at_the_windows_edge_keeps_off_its_rim() {
+        // A line's first cell 6 pixels from the window's left edge, of
+        // cells 8 wide, its row 22 pixels from its top.
+        let boxes: Vec<Rect> = (0..6)
+            .map(|at| Rect {
+                x: 6 + at * 8,
+                y: 22,
+                width: 16,
+                height: 16,
+            })
+            .collect();
+        let line = line_of(&boxes, 40, 340, 400).unwrap();
+        assert_eq!((line.first, line.pitch), (6.0, 8.0));
+        assert_eq!(line.band.x, 4, "a cell before the first, but the rim");
+        assert_eq!(line.band.right(), 340 - 4);
+        assert_eq!(line.band.y, 22 - 4);
+        // A first cell within the rim keeps its own edge.
+        let boxes: Vec<Rect> = (0..6)
+            .map(|at| Rect {
+                x: 2 + at * 8,
+                y: 22,
+                width: 16,
+                height: 16,
+            })
+            .collect();
+        assert_eq!(line_of(&boxes, 40, 800, 400).unwrap().band.x, 2);
     }
 
     #[test]

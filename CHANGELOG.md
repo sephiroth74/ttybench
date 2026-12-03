@@ -2,6 +2,12 @@
 
 Every change that you can notice, newest first, of the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org).
 
+## [0.4.1] - 2026-12-03
+
+### Fixed
+
+- `latency` keeps the typed line's band 4 pixels off the window's edges, where the window server draws the window's rim and rounds its corners: a line that starts at the window's left edge took in the rim, which the system draws anew as a window's title changes, and failed the second of no key of a terminal that names its program in its title. That failure tells the line's band and where the change was.
+
 ## [0.4.0] - 2026-12-03
 
 ### Added
@@ -73,6 +79,7 @@ Every change that you can notice, newest first, of the format of [Keep a Changel
 - `report`: each metric's tables of medians and bootstrap intervals, the A/B of two copies of a terminal, and budgets.
 - `charts`: SVG charts of each metric, the latency's distribution, the frames in time, the GPU and the A/B, a static page of the report and its charts, and the history of a terminal along its versions.
 
+[0.4.1]: https://github.com/sephiroth74/ttybench/releases/tag/v0.4.1
 [0.4.0]: https://github.com/sephiroth74/ttybench/releases/tag/v0.4.0
 [0.3.2]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.2
 [0.3.1]: https://github.com/sephiroth74/ttybench/releases/tag/v0.3.1
